@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">未定日常助手</string>
+    <string name="accessibility_service_label">未定日常助手（自动点击）</string>
+    <string name="accessibility_service_description">用于模拟点击与滑动以自动完成日常任务，不会收集或上传任何个人信息。</string>
+    <string name="notif_channel_name">屏幕捕获服务</string>
+    <string name="notif_capture_title">未定日常助手运行中</string>
+    <string name="notif_capture_text">悬浮控制条已就绪，切换至游戏即可开始</string>
+</resources>
