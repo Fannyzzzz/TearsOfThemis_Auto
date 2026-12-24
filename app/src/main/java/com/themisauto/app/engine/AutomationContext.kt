@@ -7,6 +7,7 @@ import com.themisauto.app.ocr.NormalizedRoi
 import com.themisauto.app.ocr.OcrEngine
 import com.themisauto.app.ocr.OcrFrame
 import com.themisauto.app.ocr.OcrTextItem
+import com.themisauto.app.overlay.FloatingOverlayManager
 import com.themisauto.app.service.ScreenCaptureService
 import kotlinx.coroutines.delay
 import kotlin.random.Random
@@ -22,7 +23,7 @@ class AutomationAbortException(message: String) : Exception(message)
 
 /**
  * 提供给各个日常任务的高层自动化上下文：
- * 统一封装截屏、离线 OCR、颜色检测、找字点击、拖拽、等待、安全防误点校验与日志输出。
+ * 统一封装截屏、离线 OCR、颜色检测、找字点击、拖拽、悬浮窗点击穿透保护、等待与日志输出。
  */
 class AutomationContext(
     private val captureService: ScreenCaptureService,
@@ -37,6 +38,28 @@ class AutomationContext(
     var lastScreenHeight: Int = 0
         private set
     private var consecutiveCaptureFailures: Int = 0
+
+    /**
+     * 全面屏比例自适应（如 vivo X200 1260x2800 宽高比 2.22 vs 16:9 模拟器 1.78）。
+     */
+    val isTallScreen: Boolean
+        get() = lastScreenWidth > 0 && (lastScreenHeight.toFloat() / lastScreenWidth.toFloat()) >= 2.02f
+
+    /** 顶部返回 < / 主页 🏠 / 编辑图标的中心 Y 比例（实测 9:20=0.075, 9:16=0.036） */
+    val topBarY: Float
+        get() = if (isTallScreen) 0.075f else 0.036f
+
+    /** 主界面左上角 4 格菜单（及展开后的 公告/好友/邮箱 图标）Y 比例（实测 9:20=0.165, 9:16=0.135） */
+    val mainMenuY: Float
+        get() = if (isTallScreen) 0.165f else 0.135f
+
+    /** 主界面底栏（逸梦 / 思绪 / 女神之影 / 基地&沙龙 / 未名日程）图标中心 Y 比例 */
+    val bottomTabY: Float
+        get() = if (isTallScreen) 0.905f else 0.945f
+
+    /** 任务/好友/邮箱页面右下角「一键领取」兜底 Y 比例（实测 9:20=0.895, 9:16=0.945） */
+    val bottomClaimY: Float
+        get() = if (isTallScreen) 0.895f else 0.945f
 
     /**
      * 安全防线：若检测到用户切出了游戏（来电/切到微信/回到桌面），立刻中止防止在其他 App 里误点。
@@ -58,7 +81,7 @@ class AutomationContext(
         onLog(message)
     }
 
-    suspend fun pause(baseMs: Long, jitterMs: Long = 180L) {
+    suspend fun pause(baseMs: Long, jitterMs: Long = 50L) {
         val extra = if (jitterMs > 0) Random.nextLong(0L, jitterMs + 1) else 0L
         delay(baseMs + extra)
     }
@@ -87,7 +110,7 @@ class AutomationContext(
                 (frame.findExact("Tips") != null && frame.items.size <= 6)
             if (waitLoading && isLoading && attempt < 5) {
                 log("检测到加载中界面，等待渲染完成...")
-                delay(1200L)
+                delay(700L)
                 return@repeat
             }
             return frame
@@ -95,63 +118,13 @@ class AutomationContext(
         return null
     }
 
-    /**
-     * 截屏并查找「高亮可点击」的文字按钮（通过检测按钮区域饱和度/亮度，避免误点置灰的「一键领取」）。
-     */
-    suspend fun tapLitTextOnce(
-        keywords: List<String>,
-        roi: NormalizedRoi = NormalizedRoi.FULL,
-        postDelayMs: Long = 1000L
-    ): String? {
-        ensureStillInGame()
-        val bitmap = captureService.captureBitmap() ?: return null
-        val hitItem = try {
-            lastScreenWidth = bitmap.width
-            lastScreenHeight = bitmap.height
-            val frame = ocrEngine.recognize(bitmap)
-            keywords.firstNotNullOfOrNull { kw ->
-                val item = frame.findContains(kw, roi)
-                if (item != null && isRegionLit(bitmap, item.bounds)) item else null
-            }
-        } finally {
-            bitmap.recycle()
-        }
-        if (hitItem != null) {
-            status("点击高亮按钮「${hitItem.text}」")
-            tapItem(hitItem, postDelayMs)
-            return hitItem.text
-        }
-        return null
-    }
-
-    private fun isRegionLit(bitmap: Bitmap, bounds: Rect): Boolean {
-        val pad = 10
-        val left = (bounds.left - pad).coerceIn(0, bitmap.width - 1)
-        val right = (bounds.right + pad).coerceIn(left + 1, bitmap.width)
-        val top = (bounds.top - pad).coerceIn(0, bitmap.height - 1)
-        val bottom = (bounds.bottom + pad).coerceIn(top + 1, bitmap.height)
-        val hsv = FloatArray(3)
-        var satPixels = 0
-        var total = 0
-        for (y in top until bottom step 3) {
-            for (x in left until right step 3) {
-                Color.colorToHSV(bitmap.getPixel(x, y), hsv)
-                total++
-                if (hsv[1] > 0.22f && hsv[2] > 0.35f) {
-                    satPixels++
-                }
-            }
-        }
-        return total > 0 && satPixels.toFloat() / total > 0.12f
-    }
-
     suspend fun waitAndTapAnyAlias(
         aliases: List<String>,
         roi: NormalizedRoi = NormalizedRoi.FULL,
         exact: Boolean = false,
-        timeoutMs: Long = 8000L,
-        intervalMs: Long = 700L,
-        postDelayMs: Long = 1000L
+        timeoutMs: Long = 6000L,
+        intervalMs: Long = 280L,
+        postDelayMs: Long = 500L
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -171,16 +144,18 @@ class AutomationContext(
         return false
     }
 
-    suspend fun tapItem(item: OcrTextItem, postDelayMs: Long = 900L): Boolean {
+    suspend fun tapItem(item: OcrTextItem, postDelayMs: Long = 450L): Boolean {
         ensureStillInGame()
-        val ok = inputDriver.tap(item.centerX, item.centerY)
+        val ok = FloatingOverlayManager.withTouchPassThroughIfNeeded(item.centerX to item.centerY) {
+            inputDriver.tap(item.centerX, item.centerY)
+        }
         if (ok && postDelayMs > 0) {
             pause(postDelayMs)
         }
         return ok
     }
 
-    suspend fun tapRelative(xRatio: Float, yRatio: Float, postDelayMs: Long = 900L): Boolean {
+    suspend fun tapRelative(xRatio: Float, yRatio: Float, postDelayMs: Long = 450L): Boolean {
         ensureStillInGame()
         if (lastScreenWidth <= 0 || lastScreenHeight <= 0) {
             captureAndOcr()
@@ -188,7 +163,9 @@ class AutomationContext(
         if (lastScreenWidth <= 0 || lastScreenHeight <= 0) return false
         val x = lastScreenWidth * xRatio.coerceIn(0.01f, 0.99f)
         val y = lastScreenHeight * yRatio.coerceIn(0.01f, 0.99f)
-        val ok = inputDriver.tap(x, y)
+        val ok = FloatingOverlayManager.withTouchPassThroughIfNeeded(x to y) {
+            inputDriver.tap(x, y)
+        }
         if (ok && postDelayMs > 0) {
             pause(postDelayMs)
         }
@@ -200,20 +177,20 @@ class AutomationContext(
         y1Ratio: Float,
         x2Ratio: Float,
         y2Ratio: Float,
-        durationMs: Long = 350L,
-        postDelayMs: Long = 700L
+        durationMs: Long = 320L,
+        postDelayMs: Long = 400L
     ): Boolean {
         if (lastScreenWidth <= 0 || lastScreenHeight <= 0) {
             captureAndOcr()
         }
         if (lastScreenWidth <= 0 || lastScreenHeight <= 0) return false
-        val ok = inputDriver.swipe(
-            lastScreenWidth * x1Ratio,
-            lastScreenHeight * y1Ratio,
-            lastScreenWidth * x2Ratio,
-            lastScreenHeight * y2Ratio,
-            durationMs
-        )
+        val x1 = lastScreenWidth * x1Ratio
+        val y1 = lastScreenHeight * y1Ratio
+        val x2 = lastScreenWidth * x2Ratio
+        val y2 = lastScreenHeight * y2Ratio
+        val ok = FloatingOverlayManager.withTouchPassThroughIfNeeded(x1 to y1, x2 to y2) {
+            inputDriver.swipe(x1, y1, x2, y2, durationMs)
+        }
         if (ok && postDelayMs > 0) {
             pause(postDelayMs)
         }
@@ -223,9 +200,9 @@ class AutomationContext(
     suspend fun waitAndTapText(
         keyword: String,
         roi: NormalizedRoi = NormalizedRoi.FULL,
-        timeoutMs: Long = 8000L,
-        intervalMs: Long = 700L,
-        postDelayMs: Long = 1000L
+        timeoutMs: Long = 6000L,
+        intervalMs: Long = 280L,
+        postDelayMs: Long = 500L
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -244,7 +221,7 @@ class AutomationContext(
     suspend fun tapAnyTextOnce(
         keywords: List<String>,
         roi: NormalizedRoi = NormalizedRoi.FULL,
-        postDelayMs: Long = 900L
+        postDelayMs: Long = 450L
     ): String? {
         val frame = captureAndOcr() ?: return null
         for (keyword in keywords) {
@@ -260,8 +237,8 @@ class AutomationContext(
 
     suspend fun waitForAnyText(
         keywords: List<String>,
-        timeoutMs: Long = 8000L,
-        intervalMs: Long = 700L
+        timeoutMs: Long = 6000L,
+        intervalMs: Long = 280L
     ): String? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -282,12 +259,14 @@ class AutomationContext(
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 380L,
-        postDelayMs: Long = 450L
+        durationMs: Long = 340L,
+        postDelayMs: Long = 320L
     ): Boolean {
-        val ok = inputDriver.swipe(x1, y1, x2, y2, durationMs)
+        val ok = FloatingOverlayManager.withTouchPassThroughIfNeeded(x1 to y1, x2 to y2) {
+            inputDriver.swipe(x1, y1, x2, y2, durationMs)
+        }
         if (ok && postDelayMs > 0) {
-            pause(postDelayMs, jitterMs = 80L)
+            pause(postDelayMs, jitterMs = 40L)
         }
         return ok
     }

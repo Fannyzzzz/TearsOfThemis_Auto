@@ -11,8 +11,8 @@ android {
         applicationId = "com.themisauto.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.8.3"
+        versionCode = 25
+        versionName = "0.9.3"
     }
 
     buildTypes {

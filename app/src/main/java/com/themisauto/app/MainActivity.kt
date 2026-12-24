@@ -13,14 +13,21 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.themisauto.app.databinding.ActivityMainBinding
 import com.themisauto.app.engine.AnomalyConfig
@@ -40,6 +47,7 @@ import rikka.shizuku.Shizuku
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private var hasAutoCollapsedPermissions = false
 
     private val capturePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -59,7 +67,7 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* 通知权限仅用于前台服务展示，拒绝也不阻断核心逻辑 */ }
+    ) { }
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { reqCode, grantResult ->
         if (reqCode == ShizukuController.REQUEST_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
@@ -71,19 +79,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        applySafeAreaInsets()
         Shizuku.addRequestPermissionResultListener(shizukuPermListener)
         StudyConfig.load(this)
         FieldworkConfig.load(this)
         AnomalyConfig.load(this)
         requestNotificationPermissionIfNeeded()
+        setupCollapsibles()
         setupPermissionButtons()
-        populateTaskToggles()
-        populateStudyConfig()
-        populateFieldworkConfig()
-        populateAnomalyConfig()
+        populateUnifiedTasks()
         setupActionButtons()
         observeLogs()
     }
@@ -99,6 +107,44 @@ class MainActivity : AppCompatActivity() {
             ShizukuController.bindIfAuthorized(this)
         }
         refreshPermissionStatus()
+    }
+
+    /**
+     * 适配 Android 15 全面屏与顶部挖孔摄像头/状态栏：自动叠加系统安全区留白，避免标题与摄像头/时间重叠。
+     */
+    private fun applySafeAreaInsets() {
+        val container = binding.mainContentContainer
+        val baseLeft = container.paddingLeft
+        val baseTop = container.paddingTop
+        val baseRight = container.paddingRight
+        val baseBottom = container.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootScroll) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            container.setPadding(
+                baseLeft + safe.left,
+                baseTop + safe.top,
+                baseRight + safe.right,
+                baseBottom + safe.bottom
+            )
+            insets
+        }
+    }
+
+    private fun setupCollapsibles() {
+        binding.headerPermissions.setOnClickListener {
+            val visible = binding.bodyPermissions.visibility == View.VISIBLE
+            binding.bodyPermissions.visibility = if (visible) View.GONE else View.VISIBLE
+            refreshPermissionStatus()
+        }
+
+        binding.headerLogs.setOnClickListener {
+            val visible = binding.tvLogOutput.visibility == View.VISIBLE
+            binding.tvLogOutput.visibility = if (visible) View.GONE else View.VISIBLE
+            binding.tvLogsToggle.text = if (visible) "展开 ▾" else "收起 ▴"
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -146,72 +192,148 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun populateTaskToggles() {
+    /**
+     * 将每个任务的开关与该任务专属参数直接合并在一起：
+     * 进修副本 / 外勤委托 / 异常关卡 的参数面板直接内嵌在各自开关下方，不再拆开堆叠。
+     */
+    private fun populateUnifiedTasks() {
         binding.taskListContainer.removeAllViews()
         val inflater = LayoutInflater.from(this)
-        for (task in TaskRegistry.allTasks) {
+        val tasks = TaskRegistry.allTasks
+
+        tasks.forEachIndexed { index, task ->
             val row = inflater.inflate(R.layout.item_task_toggle, binding.taskListContainer, false)
-            row.findViewById<TextView>(R.id.tvTaskTitle).text = task.title
-            row.findViewById<TextView>(R.id.tvTaskDesc).text = task.description
+            val headerRow = row.findViewById<View>(R.id.taskHeaderRow)
+            val tvTitle = row.findViewById<TextView>(R.id.tvTaskTitle)
+            val rowSub = row.findViewById<View>(R.id.rowTaskSub)
+            val tvSummary = row.findViewById<TextView>(R.id.tvTaskParamSummary)
+            val tvToggle = row.findViewById<TextView>(R.id.tvTaskParamToggle)
             val sw = row.findViewById<MaterialSwitch>(R.id.switchTask)
+            val paramContainer = row.findViewById<FrameLayout>(R.id.taskParamContainer)
+            val divider = row.findViewById<View>(R.id.taskDivider)
+
+            tvTitle.text = task.title
             sw.isChecked = TaskRegistry.isEnabled(task.id)
+            if (index == tasks.lastIndex) {
+                divider.visibility = View.GONE
+            }
+
+            val hasParams = task.id == "study_stages" || task.id == "fieldwork" || task.id == "anomaly_stages"
+            if (hasParams) {
+                rowSub.visibility = View.VISIBLE
+                when (task.id) {
+                    "study_stages" -> bindStudyParamPanel(inflater, paramContainer, tvSummary)
+                    "fieldwork" -> bindFieldworkParamPanel(inflater, paramContainer, tvSummary)
+                    "anomaly_stages" -> bindAnomalyParamPanel(inflater, paramContainer, tvSummary)
+                }
+
+                fun setExpanded(expanded: Boolean) {
+                    paramContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+                    tvToggle.text = if (expanded) "收起 ▴" else "参数 ▾"
+                }
+
+                headerRow.setOnClickListener {
+                    setExpanded(paramContainer.visibility != View.VISIBLE)
+                }
+                rowSub.alpha = if (sw.isChecked) 1.0f else 0.45f
+            }
+
             sw.setOnCheckedChangeListener { _, checked ->
                 TaskRegistry.setEnabled(task.id, checked)
+                if (hasParams) {
+                    rowSub.alpha = if (checked) 1.0f else 0.45f
+                    if (!checked) {
+                        paramContainer.visibility = View.GONE
+                        tvToggle.text = "参数 ▾"
+                    }
+                }
             }
+
             binding.taskListContainer.addView(row)
         }
     }
 
-    private fun populateStudyConfig() {
-        binding.studyStageContainer.removeAllViews()
-        val inflater = LayoutInflater.from(this)
+    private fun bindStudyParamPanel(
+        inflater: LayoutInflater,
+        container: FrameLayout,
+        tvSummary: TextView
+    ) {
+        val panel = inflater.inflate(R.layout.panel_study_params, container, false)
+        val list = panel.findViewById<LinearLayout>(R.id.studyStageContainer)
+
+        fun refreshSummary() {
+            val expo = StudyConfig.getCount("会展顾问")
+            val exam = StudyConfig.getCount("业务考核")
+            tvSummary.text = "会展顾问 $expo 次 · 业务考核 $exam 次"
+        }
+
         for (stage in StudyConfig.stages) {
-            val row = inflater.inflate(R.layout.item_fieldwork_district, binding.studyStageContainer, false)
-            row.findViewById<TextView>(R.id.tvDistrictName).text = stage
-            val tvCount = row.findViewById<TextView>(R.id.tvDistrictCount)
+            val item = inflater.inflate(R.layout.item_fieldwork_district, list, false)
+            item.findViewById<TextView>(R.id.tvDistrictName).text = stage
+            val tvCount = item.findViewById<TextView>(R.id.tvDistrictCount)
             tvCount.text = StudyConfig.getCount(stage).toString()
 
-            row.findViewById<android.view.View>(R.id.btnDistrictMinus).setOnClickListener {
+            item.findViewById<View>(R.id.btnDistrictMinus).setOnClickListener {
                 if (StudyConfig.decrement(this, stage)) {
                     tvCount.text = StudyConfig.getCount(stage).toString()
+                    refreshSummary()
                 }
             }
-            row.findViewById<android.view.View>(R.id.btnDistrictPlus).setOnClickListener {
+            item.findViewById<View>(R.id.btnDistrictPlus).setOnClickListener {
                 if (StudyConfig.increment(this, stage)) {
                     tvCount.text = StudyConfig.getCount(stage).toString()
+                    refreshSummary()
                 } else {
                     Toast.makeText(this, "每个进修副本每日最多 ${StudyConfig.MAX_PER_STAGE} 次", Toast.LENGTH_SHORT).show()
                 }
             }
-            binding.studyStageContainer.addView(row)
+            list.addView(item)
         }
+
+        refreshSummary()
+        container.addView(panel)
     }
 
-    private fun populateFieldworkConfig() {
-        binding.fieldworkDistrictContainer.removeAllViews()
-        val inflater = LayoutInflater.from(this)
+    private fun bindFieldworkParamPanel(
+        inflater: LayoutInflater,
+        container: FrameLayout,
+        tvSummary: TextView
+    ) {
+        val panel = inflater.inflate(R.layout.panel_fieldwork_params, container, false)
+        val list = panel.findViewById<LinearLayout>(R.id.fieldworkDistrictContainer)
+        val tvTotal = panel.findViewById<TextView>(R.id.tvFieldworkTotal)
+        val btnBlue = panel.findViewById<MaterialButton>(R.id.btnTeamBlue)
+        val btnRed = panel.findViewById<MaterialButton>(R.id.btnTeamRed)
+        val btnGreen = panel.findViewById<MaterialButton>(R.id.btnTeamGreen)
         val countViews = mutableMapOf<String, TextView>()
 
-        fun refreshTotals() {
+        fun refreshAll() {
             val total = FieldworkConfig.totalCount()
-            binding.tvFieldworkTotal.text = "总计：$total / ${FieldworkConfig.MAX_TOTAL}"
+            tvTotal.text = "总计：$total / ${FieldworkConfig.MAX_TOTAL}"
             for ((district, tv) in countViews) {
                 tv.text = FieldworkConfig.getCount(district).toString()
             }
+            val b = FieldworkConfig.getTeamForColor(AttributeColor.BLUE) ?: "编组1"
+            val r = FieldworkConfig.getTeamForColor(AttributeColor.RED) ?: "编组2"
+            val g = FieldworkConfig.getTeamForColor(AttributeColor.GREEN) ?: "编组3"
+            btnBlue.text = "🔵 $b"
+            btnRed.text = "🔴 $r"
+            btnGreen.text = "🟢 $g"
+            tvSummary.text = "共 $total/${FieldworkConfig.MAX_TOTAL} 次 · 蓝${b.removePrefix("编组")} 红${r.removePrefix("编组")} 绿${g.removePrefix("编组")}"
         }
 
         for (district in FieldworkConfig.districts) {
-            val row = inflater.inflate(R.layout.item_fieldwork_district, binding.fieldworkDistrictContainer, false)
-            row.findViewById<TextView>(R.id.tvDistrictName).text = district
-            val tvCount = row.findViewById<TextView>(R.id.tvDistrictCount)
+            val item = inflater.inflate(R.layout.item_fieldwork_district, list, false)
+            item.findViewById<TextView>(R.id.tvDistrictName).text = district
+            val tvCount = item.findViewById<TextView>(R.id.tvDistrictCount)
             countViews[district] = tvCount
 
-            row.findViewById<android.view.View>(R.id.btnDistrictMinus).setOnClickListener {
+            item.findViewById<View>(R.id.btnDistrictMinus).setOnClickListener {
                 if (FieldworkConfig.decrement(this, district)) {
-                    refreshTotals()
+                    refreshAll()
                 }
             }
-            row.findViewById<android.view.View>(R.id.btnDistrictPlus).setOnClickListener {
+            item.findViewById<View>(R.id.btnDistrictPlus).setOnClickListener {
                 if (!FieldworkConfig.increment(this, district)) {
                     val msg = if (FieldworkConfig.getCount(district) >= FieldworkConfig.MAX_PER_DISTRICT) {
                         "单个区域每天最多 ${FieldworkConfig.MAX_PER_DISTRICT} 次"
@@ -220,47 +342,65 @@ class MainActivity : AppCompatActivity() {
                     }
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 } else {
-                    refreshTotals()
+                    refreshAll()
                 }
             }
-            binding.fieldworkDistrictContainer.addView(row)
+            list.addView(item)
         }
-        refreshTotals()
 
-        binding.btnTeamBlue.text = FieldworkConfig.getTeamForColor(AttributeColor.BLUE) ?: "编组1"
-        binding.btnTeamRed.text = FieldworkConfig.getTeamForColor(AttributeColor.RED) ?: "编组2"
-        binding.btnTeamGreen.text = FieldworkConfig.getTeamForColor(AttributeColor.GREEN) ?: "编组3"
+        btnBlue.setOnClickListener {
+            FieldworkConfig.cycleTeamForColor(this, AttributeColor.BLUE)
+            refreshAll()
+        }
+        btnRed.setOnClickListener {
+            FieldworkConfig.cycleTeamForColor(this, AttributeColor.RED)
+            refreshAll()
+        }
+        btnGreen.setOnClickListener {
+            FieldworkConfig.cycleTeamForColor(this, AttributeColor.GREEN)
+            refreshAll()
+        }
 
-        binding.btnTeamBlue.setOnClickListener {
-            binding.btnTeamBlue.text = FieldworkConfig.cycleTeamForColor(this, AttributeColor.BLUE)
-        }
-        binding.btnTeamRed.setOnClickListener {
-            binding.btnTeamRed.text = FieldworkConfig.cycleTeamForColor(this, AttributeColor.RED)
-        }
-        binding.btnTeamGreen.setOnClickListener {
-            binding.btnTeamGreen.text = FieldworkConfig.cycleTeamForColor(this, AttributeColor.GREEN)
-        }
+        refreshAll()
+        container.addView(panel)
     }
 
-    private fun populateAnomalyConfig() {
-        binding.btnAnomalyMaterial.text = AnomalyConfig.currentPreset().label
-        binding.tvAnomalyTimes.text = AnomalyConfig.getTimes().toString()
+    private fun bindAnomalyParamPanel(
+        inflater: LayoutInflater,
+        container: FrameLayout,
+        tvSummary: TextView
+    ) {
+        val panel = inflater.inflate(R.layout.panel_anomaly_params, container, false)
+        val btnMaterial = panel.findViewById<MaterialButton>(R.id.btnAnomalyMaterial)
+        val btnMinus = panel.findViewById<View>(R.id.btnAnomalyMinus)
+        val btnPlus = panel.findViewById<View>(R.id.btnAnomalyPlus)
+        val tvTimes = panel.findViewById<TextView>(R.id.tvAnomalyTimes)
 
-        binding.btnAnomalyMaterial.setOnClickListener {
-            binding.btnAnomalyMaterial.text = AnomalyConfig.cyclePreset(this).label
+        fun refresh() {
+            val preset = AnomalyConfig.currentPreset()
+            val times = AnomalyConfig.getTimes()
+            btnMaterial.text = preset.label
+            tvTimes.text = times.toString()
+            tvSummary.text = "${preset.label} × $times 次"
         }
-        binding.btnAnomalyMinus.setOnClickListener {
-            if (AnomalyConfig.decrementTimes(this)) {
-                binding.tvAnomalyTimes.text = AnomalyConfig.getTimes().toString()
-            }
+
+        btnMaterial.setOnClickListener {
+            AnomalyConfig.cyclePreset(this)
+            refresh()
         }
-        binding.btnAnomalyPlus.setOnClickListener {
+        btnMinus.setOnClickListener {
+            if (AnomalyConfig.decrementTimes(this)) refresh()
+        }
+        btnPlus.setOnClickListener {
             if (AnomalyConfig.incrementTimes(this)) {
-                binding.tvAnomalyTimes.text = AnomalyConfig.getTimes().toString()
+                refresh()
             } else {
                 Toast.makeText(this, "异常关卡每日最多 ${AnomalyConfig.MAX_TIMES} 次", Toast.LENGTH_SHORT).show()
             }
         }
+
+        refresh()
+        container.addView(panel)
     }
 
     private fun setupActionButtons() {
@@ -278,7 +418,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             FloatingOverlayManager.show(this)
-            Toast.makeText(this, "悬浮控制条已显示，可切换到游戏", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "悬浮控制条已弹出，请切换到游戏点「开始」", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnStopAll.setOnClickListener {
@@ -312,6 +452,7 @@ class MainActivity : AppCompatActivity() {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
         val inSystemList = enabledServices.contains(packageName)
+
         val shizukuReady = ShizukuController.isReady
         val shizukuAlive = ShizukuController.isBinderAlive
         binding.tvShizukuStatus.text = when {
@@ -332,9 +473,6 @@ class MainActivity : AppCompatActivity() {
         )
 
         val accOk = AutoAccessibilityService.isReady
-        AutomationRunner.appendLog(
-            "[自检] 设备=${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT}) | Shizuku=$shizukuReady | 无障碍=$accOk | 系统列表=$inSystemList"
-        )
         binding.tvAccessibilityStatus.text = if (accOk) "已开启" else "未开启"
         binding.tvAccessibilityStatus.setTextColor(
             ContextCompat.getColor(this, if (accOk) R.color.status_ok else R.color.status_err)
@@ -350,6 +488,25 @@ class MainActivity : AppCompatActivity() {
         binding.tvCaptureStatus.text = if (captureOk) "已授权运行中" else "未授权"
         binding.tvCaptureStatus.setTextColor(
             ContextCompat.getColor(this, if (captureOk) R.color.status_ok else R.color.status_warn)
+        )
+
+        val allReady = InputDriver.isAnyReady && overlayOk && captureOk
+        if (allReady && !hasAutoCollapsedPermissions) {
+            binding.bodyPermissions.visibility = View.GONE
+            hasAutoCollapsedPermissions = true
+        }
+        val expanded = binding.bodyPermissions.visibility == View.VISIBLE
+        binding.tvPermissionSummary.text = if (allReady) {
+            if (expanded) "全部就绪 ▴" else "全部就绪 ▾"
+        } else {
+            if (expanded) "待授权 ▴" else "待授权 ▾"
+        }
+        binding.tvPermissionSummary.setTextColor(
+            ContextCompat.getColor(this, if (allReady) R.color.status_ok else R.color.status_warn)
+        )
+
+        AutomationRunner.appendLog(
+            "[自检] 设备=${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT}) | Shizuku=$shizukuReady | 无障碍=$accOk | 系统列表=$inSystemList"
         )
     }
 }

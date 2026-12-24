@@ -5,7 +5,7 @@
     android:layout_height="wrap_content"
     android:background="@drawable/bg_floating_panel"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="8dp">
 
     <LinearLayout
         android:layout_width="wrap_content"
@@ -19,34 +19,40 @@
             android:layout_height="wrap_content"
             android:paddingEnd="8dp"
             android:text="⋮⋮ 助手"
-            android:textColor="#FFFFFF"
+            android:textColor="#F6D98E"
             android:textSize="12sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnOverlayRun"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="32dp"
+            android:minHeight="0dp"
             android:minWidth="56dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="0dp"
             android:text="开始"
             android:textSize="12sp" />
 
-        <Button
-            android:id="@+id/btnOverlayOcr"
+        <TextView
+            android:id="@+id/tvCompactStatus"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
-            android:minWidth="56dp"
-            android:paddingHorizontal="10dp"
-            android:text="识字"
-            android:textSize="12sp" />
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:maxWidth="156dp"
+            android:text="运行中..."
+            android:textColor="#E5E7EB"
+            android:textSize="11sp"
+            android:visibility="gone" />
 
         <Button
             android:id="@+id/btnOverlayClose"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:layout_marginStart="6dp"
+            android:minHeight="0dp"
             android:minWidth="0dp"
             android:padding="0dp"
             android:text="×"
@@ -55,9 +61,9 @@
 
     <TextView
         android:id="@+id/tvOverlayStatus"
-        android:layout_width="220dp"
+        android:layout_width="172dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:ellipsize="end"
         android:maxLines="2"
         android:text="就绪：切换到游戏后点击开始"

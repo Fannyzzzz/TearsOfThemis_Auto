@@ -20,12 +20,12 @@ object AnomalyConfig {
     private const val PREF_NAME = "themis_anomaly_prefs"
 
     val presets = listOf(
-        AnomalyMaterialPreset("pistol", "手枪模型", "11-22", listOf("手枪模型", "手枪", "枪模型")),
-        AnomalyMaterialPreset("badge", "高级律师徽章", "11-22", listOf("高级律师徽章", "高级律师", "律师徽章", "律师微章")),
-        AnomalyMaterialPreset("tieclip", "领带夹", "05-18", listOf("领带夹", "领带")),
-        AnomalyMaterialPreset("cufflink", "蓝宝石袖扣", "11-06", listOf("蓝宝石袖扣", "蓝宝石袖口", "蓝宝石", "袖扣")),
-        AnomalyMaterialPreset("pen", "钢笔", "03-12", listOf("钢笔")),
-        AnomalyMaterialPreset("tablet", "平板电脑", "03-12", listOf("平板电脑", "平板"))
+        AnomalyMaterialPreset("pistol", "手枪模型", "11-22", listOf("手枪模型", "手检模型", "手枪模", "手枪", "枪模型")),
+        AnomalyMaterialPreset("badge", "高级律师徽章", "11-22", listOf("高级律师徽章", "高级律师微章", "高级律师", "律师徽章", "律师微章")),
+        AnomalyMaterialPreset("tieclip", "领带夹", "05-18", listOf("领带夹", "领带夫", "领带")),
+        AnomalyMaterialPreset("cufflink", "蓝宝石袖扣", "11-06", listOf("蓝宝石袖扣", "蓝宝石袖口", "蓝宝石油扣", "蓝宝石", "袖扣")),
+        AnomalyMaterialPreset("pen", "钢笔", "03-12", listOf("钢笔", "纲笔")),
+        AnomalyMaterialPreset("tablet", "平板电脑", "03-12", listOf("平板电脑", "平板电", "平板"))
     )
 
     private var selectedPresetId: String = presets.first().id

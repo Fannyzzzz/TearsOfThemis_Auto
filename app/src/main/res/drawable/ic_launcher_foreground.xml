@@ -4,10 +4,59 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 4-point star sparkle crown -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,28 L76,68 L32,68 Z" />
+        android:fillColor="#FBE6A8"
+        android:pathData="M54,23 L56.2,28.8 L62,31 L56.2,33.2 L54,39 L51.8,33.2 L46,31 L51.8,28.8 Z" />
+
+    <!-- Central pillar of the scales -->
     <path
-        android:fillColor="#5B6CF9"
-        android:pathData="M54,44 L63,62 L45,62 Z" />
+        android:fillColor="#E9C26B"
+        android:pathData="M52.3,39 H55.7 V75 H52.3 Z" />
+
+    <!-- Pedestal base -->
+    <path
+        android:fillColor="#F6D98E"
+        android:pathData="M42,75 H66 L69,79.5 H39 Z" />
+    <path
+        android:fillColor="#D4A34A"
+        android:pathData="M46,72.5 H62 V75.5 H46 Z" />
+
+    <!-- Balance beam -->
+    <path
+        android:fillColor="#F6D98E"
+        android:pathData="M29,42.5 C38,40.5 46,41 54,41 C62,41 70,40.5 79,42.5 L78,45.2 C70,43.8 62,44.2 54,44.2 C46,44.2 38,43.8 30,45.2 Z" />
+
+    <!-- Left pan chains -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M33,44.5 L26.5,60 M33,44.5 L39.5,60"
+        android:strokeColor="#F3D285"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+    <!-- Left pan bowl -->
+    <path
+        android:fillColor="#F6D98E"
+        android:pathData="M24.5,60 H41.5 C40.2,64.8 36.8,67.2 33,67.2 C29.2,67.2 25.8,64.8 24.5,60 Z" />
+
+    <!-- Right pan chains -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M75,44.5 L68.5,60 M75,44.5 L81.5,60"
+        android:strokeColor="#F3D285"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+    <!-- Right pan bowl -->
+    <path
+        android:fillColor="#F6D98E"
+        android:pathData="M66.5,60 H83.5 C82.2,64.8 78.8,67.2 75,67.2 C71.2,67.2 67.8,64.8 66.5,60 Z" />
+
+    <!-- Decorative side sparkles -->
+    <path
+        android:fillColor="#FBE6A8"
+        android:pathData="M34,30 L35,32.5 L37.5,33.5 L35,34.5 L34,37 L33,34.5 L30.5,33.5 L33,32.5 Z" />
+    <path
+        android:fillColor="#FBE6A8"
+        android:pathData="M74,30 L75,32.5 L77.5,33.5 L75,34.5 L74,37 L73,34.5 L70.5,33.5 L73,32.5 Z" />
 </vector>

@@ -28,13 +28,13 @@ class StudyStageTask : DailyTask {
         if (!ctx.waitAndTapAnyAlias(
                 listOf("事件簿", "事伴簿", "Story"),
                 roi = NormalizedRoi(0.55f, 0.65f, 1f, 0.90f),
-                timeoutMs = 4500L,
-                postDelayMs = 1800L
+                timeoutMs = 3500L,
+                postDelayMs = 950L
             )
         ) {
             return
         }
-        if (!ctx.waitAndTapText("进修", roi = NormalizedRoi(0.25f, 0.85f, 0.75f, 1f), timeoutMs = 4500L, postDelayMs = 2000L)) {
+        if (!ctx.waitAndTapText("进修", roi = NormalizedRoi(0.25f, 0.84f, 0.75f, 1f), timeoutMs = 3500L, postDelayMs = 950L)) {
             CommonPopupHandler.returnToMainScreen(ctx)
             return
         }
@@ -58,43 +58,33 @@ class StudyStageTask : DailyTask {
         val frame = ctx.captureAndOcr()
         val entry = frame?.findContains(stageName) ?: return
 
-        ctx.tapItem(entry, postDelayMs = 1600L)
-
-        // 若弹出「该副本今日未开启」等消费提示，立刻取消
+        ctx.tapItem(entry, postDelayMs = 850L)
         CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
 
-        // 若进入子关卡地图，优先通过 OCR 找最高关「05」：
-        // 注意「会展顾问05 / 业务考核05」文字位于可点击关卡方框的上方，需要向右下偏移到方框中心才能打开详情！
-        if (ctx.waitForAnyText(listOf("复盘"), timeoutMs = 2000L) == null) {
+        // 若进入子关卡地图，找最高关「05」并向右下偏移点关卡方框
+        if (ctx.waitForAnyText(listOf("复盘"), timeoutMs = 1500L) == null) {
             val mapFrame = ctx.captureAndOcr()
             val stage05 = mapFrame?.findContains("05", roi = NormalizedRoi(0.10f, 0.12f, 0.92f, 0.85f))
             if (stage05 != null && mapFrame.width > 0 && mapFrame.height > 0) {
                 val tapX = ((stage05.centerX / mapFrame.width) + 0.04f).coerceIn(0.10f, 0.92f)
                 val tapY = ((stage05.centerY / mapFrame.height) + 0.055f).coerceIn(0.15f, 0.88f)
                 ctx.status("点击关卡方框「${stage05.text}」")
-                ctx.tapRelative(tapX, tapY, postDelayMs = 1400L)
+                ctx.tapRelative(tapX, tapY, postDelayMs = 800L)
             } else {
-                ctx.tapRelative(0.75f, 0.32f, postDelayMs = 1400L)
+                ctx.tapRelative(0.75f, 0.32f, postDelayMs = 800L)
             }
         }
 
-        // 点击「复盘」按钮
-        if (ctx.waitAndTapText("复盘", roi = NormalizedRoi(0.10f, 0.65f, 0.65f, 0.92f), timeoutMs = 3500L, postDelayMs = 1100L)) {
+        if (ctx.waitAndTapText("复盘", roi = NormalizedRoi(0.10f, 0.65f, 0.65f, 0.92f), timeoutMs = 2800L, postDelayMs = 650L)) {
             val dialog = ctx.captureAndOcr()
-            // 若弹出「当前关卡可进行次数不足（使用工作证）」或体力不足，直接点取消
             if (dialog != null && (dialog.findContains("当前关卡可进行次数") != null || dialog.findContains("体力不足") != null)) {
                 ctx.log("$stageName 今日免费次数不足或体力不足，取消")
                 CommonPopupHandler.clearPopups(ctx)
             } else {
                 if (CommonPopupHandler.adjustSweepCountStrict(ctx, targetTimes)) {
-                    if (ctx.waitAndTapText("确定", roi = NormalizedRoi(0.45f, 0.50f, 0.90f, 0.82f), timeoutMs = 3000L, postDelayMs = 2500L)) {
-                        ctx.waitAndTapAnyAlias(
-                            listOf("结束"),
-                            exact = true,
-                            roi = NormalizedRoi(0.25f, 0.50f, 0.75f, 0.92f),
-                            timeoutMs = 14_000L,
-                            postDelayMs = 1400L
-                        )
+                    if (ctx.waitAndTapText("确定", roi = NormalizedRoi(0.45f, 0.50f, 0.90f, 0.82f), timeoutMs = 2500L, postDelayMs = 1200L)) {
+                        // 循环确认彻底点掉「通关奖励 -> 结束」，避免动画未播完导致首击失效
+                        CommonPopupHandler.dismissSweepResult(ctx)
                     }
                 }
             }
@@ -103,12 +93,14 @@ class StudyStageTask : DailyTask {
         }
 
         // 退出关卡详情回到进修列表
-        repeat(2) {
-            val after = ctx.captureAndOcr()
-            if (after?.findContains("进修副本") != null) return
-            ctx.tapRelative(0.50f, 0.88f, postDelayMs = 800L) // 关闭弹窗 ×
-            if (ctx.captureAndOcr()?.findContains("进修副本") != null) return
-            ctx.tapRelative(0.075f, 0.055f, postDelayMs = 1100L) // 左上返回 <
+        repeat(3) {
+            val after = ctx.captureAndOcr() ?: return
+            if (after.findContains("进修副本") != null) return
+            if (after.findContains("事件概述") != null || after.findContains("推荐战力") != null) {
+                ctx.tapRelative(0.50f, 0.885f, postDelayMs = 500L)
+            } else {
+                ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 650L)
+            }
         }
     }
 }

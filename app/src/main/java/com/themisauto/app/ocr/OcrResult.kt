@@ -36,24 +36,32 @@ data class OcrFrame(
     val height: Int,
     val items: List<OcrTextItem>
 ) {
+    private fun String.noSpace(): String = replace(Regex("\\s+"), "")
+
     fun findContains(
         keyword: String,
         roi: NormalizedRoi = NormalizedRoi.FULL,
         ignoreCase: Boolean = true
     ): OcrTextItem? {
+        val normKw = keyword.noSpace()
         return items.firstOrNull { item ->
-            item.text.contains(keyword, ignoreCase = ignoreCase) &&
+            (item.text.contains(keyword, ignoreCase = ignoreCase) ||
+                item.text.noSpace().contains(normKw, ignoreCase = ignoreCase)) &&
                 roi.contains(item.centerX, item.centerY, width, height)
         }
     }
 
+    /**
+     * 精确匹配（自动忽略字间空格，如游戏里宽字距按钮「结 束」「确 定」「发 布」均能精确命中）。
+     */
     fun findExact(
         text: String,
         roi: NormalizedRoi = NormalizedRoi.FULL,
         ignoreCase: Boolean = true
     ): OcrTextItem? {
+        val normTarget = text.noSpace()
         return items.firstOrNull { item ->
-            item.text.trim().equals(text.trim(), ignoreCase = ignoreCase) &&
+            item.text.noSpace().equals(normTarget, ignoreCase = ignoreCase) &&
                 roi.contains(item.centerX, item.centerY, width, height)
         }
     }

@@ -1,19 +1,18 @@
 package com.themisauto.app.tasks
 
-import com.themisauto.app.engine.AttributeColor
 import com.themisauto.app.engine.AutomationContext
 import com.themisauto.app.engine.DailyTask
 import com.themisauto.app.engine.FieldworkConfig
 import com.themisauto.app.ocr.NormalizedRoi
+import com.themisauto.app.ocr.OcrFrame
 
 /**
- * 6. 外勤委托（按主界面自定义「每个区打几个，最多 5 个」执行 + 按 BOSS 属性自动换编组 + 庭审）
- *    蓝色 -> 编组1，红色 -> 编组2，绿色 -> 编组3。
+ * 6. 外勤委托（按主界面自定义「每个区打几个，最多 5 个」执行 + 按 BOSS 属性自动换编组 + 完整处理新刷出的庭审委托 + 在区域内领右下角成就奖励）
  */
 class FieldworkTask : DailyTask {
     override val id: String = "fieldwork"
-    override val title: String = "外勤委托（按自定义区分配 + 自动换编组）"
-    override val description: String = "按下方各区次数分配执行，蓝→编组1 / 红→编组2 / 绿→编组3"
+    override val title: String = "外勤委托（自定义各区次数与编组）"
+    override val description: String = "按自定义各区次数执行，自动换编组、打完新刷出的庭审委托，并在区域内领右下角成就奖励"
     override val defaultEnabled: Boolean = true
 
     override suspend fun run(ctx: AutomationContext) {
@@ -28,37 +27,26 @@ class FieldworkTask : DailyTask {
         ctx.status("进入「未名日程 → 外勤」")
         if (!ctx.waitAndTapAnyAlias(
                 listOf("未名日程", "未名口程"),
-                roi = NormalizedRoi(0.75f, 0.85f, 1f, 1f),
-                timeoutMs = 4500L,
-                postDelayMs = 1100L
+                roi = NormalizedRoi(0.75f, 0.84f, 1f, 1f),
+                timeoutMs = 3500L,
+                postDelayMs = 650L
             )
         ) {
             return
         }
-        if (!ctx.waitAndTapText("外勤", roi = NormalizedRoi(0.65f, 0.72f, 1f, 0.88f), timeoutMs = 4000L, postDelayMs = 4000L)) {
+        if (!ctx.waitAndTapText("外勤", roi = NormalizedRoi(0.65f, 0.72f, 1f, 0.88f), timeoutMs = 3000L, postDelayMs = 1100L)) {
             CommonPopupHandler.returnToMainScreen(ctx)
             return
         }
 
-        // 若在大地图（未出现「切换」/「疲劳值」），先点「法律援助」再进入第一个目标区
         val firstDistrict = plan.first().first
-        val mapFrame = ctx.captureAndOcr()
-        if (mapFrame != null && mapFrame.findContains("切换") == null && mapFrame.findContains("疲劳值") == null) {
-            val legalAid = mapFrame.findContains("法律援助")
-            if (legalAid != null) {
-                ctx.tapItem(legalAid, postDelayMs = 1500L)
-            }
-            val districtFrame = ctx.captureAndOcr()
-            val targetEntry = districtFrame?.findContains(firstDistrict) ?: districtFrame?.findContains("区")
-            if (targetEntry != null) {
-                ctx.status("进入外勤区域：${targetEntry.text}")
-                ctx.tapItem(targetEntry, postDelayMs = 2000L)
-            }
+        val enteredDistrictMap = enterAnyFieldworkDistrict(ctx, firstDistrict)
+        if (!enteredDistrictMap) {
+            ctx.log("未能进入外勤区域地图，返回主界面")
+            CommonPopupHandler.returnToMainScreen(ctx)
+            return
         }
 
-        ctx.waitForAnyText(listOf("切换", "疲劳值", "劳值"), timeoutMs = 6000L)
-
-        // 按用户自定义的每个区域次数依次执行
         for ((districtName, targetCount) in plan) {
             ctx.status("准备前往「$districtName」（计划打 $targetCount 次）")
             if (!switchToDistrict(ctx, districtName)) {
@@ -69,50 +57,48 @@ class FieldworkTask : DailyTask {
             var doneInDistrict = 0
             var retries = 0
             while (doneInDistrict < targetCount && retries < 4) {
-                val frame = ctx.captureAndOcr() ?: break
-
-                // 1. 优先处理庭审委托（带「剩余血量」），不计入普通委托次数
-                val lawsuit = frame.findContains("剩余血量", roi = NormalizedRoi(0f, 0.14f, 1f, 0.80f))
-                if (lawsuit != null) {
-                    ctx.status("发现庭审委托，自动换组并辩论")
-                    ctx.tapItem(lawsuit, postDelayMs = 1600L)
-                    if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 5500L) != null) {
-                        selectTeamByBossColor(ctx)
-                        if (ctx.waitAndTapText("开始辩论", timeoutMs = 4000L, postDelayMs = 2200L)) {
-                            CommonPopupHandler.waitForBattleFinish(ctx)
-                        }
-                    }
+                // 优先等待并打完当前区域内出现的新庭审委托（即使刚打满 50/50 也要先打庭审！）
+                if (handleSpawnedLawsuits(ctx, districtName)) {
+                    retries = 0
                     continue
                 }
 
-                // 2. 疲劳已满 50/50 或「委托搜寻中」 -> 提前结束全部外勤
+                val frame = ctx.captureAndOcr() ?: break
+
+                // 疲劳已满 50/50 或「委托搜寻中」-> 确认没有刷出庭审委托后，直接在本区右下角领成就奖励并结束
                 if (frame.findContains("50/50") != null || frame.findContains("委托搜寻中") != null) {
-                    ctx.status("今日外勤疲劳已满或搜寻中，结束外勤")
+                    // 再静候一拍确认没有正在弹出的「出现庭审委托」红幅
+                    if (handleSpawnedLawsuits(ctx, districtName, waitForBanner = true)) {
+                        continue
+                    }
+                    ctx.status("今日外勤疲劳已满或搜寻中，检查本区右下角成就奖励")
+                    claimFieldworkAchievementsInDistrict(ctx)
                     CommonPopupHandler.returnToMainScreen(ctx)
                     return
                 }
 
-                // 3. 查找普通委托气泡
                 val mapRoi = NormalizedRoi(0.02f, 0.16f, 0.98f, 0.80f)
                 val commission = frame.findContains("疲劳值", mapRoi) ?: frame.findContains("劳值", mapRoi)
                 if (commission == null) {
                     retries++
                     ctx.log("「$districtName」暂未识别到委托气泡 ($retries/4)")
-                    ctx.pause(1200L)
+                    ctx.pause(700L)
                     continue
                 }
 
                 ctx.status("「$districtName」第 ${doneInDistrict + 1}/$targetCount 次委托")
-                ctx.tapItem(commission, postDelayMs = 1300L)
+                ctx.tapItem(commission, postDelayMs = 750L)
 
-                if (ctx.waitAndTapText("开始处理", timeoutMs = 4500L, postDelayMs = 1600L)) {
-                    CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
-                    if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 5500L) != null) {
+                if (ctx.waitAndTapText("开始处理", timeoutMs = 3500L, postDelayMs = 950L)) {
+                    CommonPopupHandler.clearPopups(ctx, maxAttempts = 1)
+                    if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 4500L) != null) {
                         selectTeamByBossColor(ctx)
-                        if (ctx.waitAndTapText("开始辩论", timeoutMs = 4000L, postDelayMs = 2200L)) {
+                        if (ctx.waitAndTapText("开始辩论", timeoutMs = 3000L, postDelayMs = 1200L)) {
                             CommonPopupHandler.waitForBattleFinish(ctx)
                             doneInDistrict++
                             retries = 0
+                            // 打完立刻检查是否新刷出了「出现庭审委托」新任务并顺手打完
+                            handleSpawnedLawsuits(ctx, districtName, waitForBanner = true)
                         }
                     }
                 } else {
@@ -120,27 +106,166 @@ class FieldworkTask : DailyTask {
                 }
             }
 
-            // 打完本区计划次数后，再检查一次是否刚好刷出了庭审委托
-            val postFrame = ctx.captureAndOcr()
-            val postLawsuit = postFrame?.findContains("剩余血量", roi = NormalizedRoi(0f, 0.14f, 1f, 0.80f))
-            if (postLawsuit != null) {
-                ctx.status("「$districtName」刷出庭审委托，顺手完成")
-                ctx.tapItem(postLawsuit, postDelayMs = 1600L)
-                if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 5500L) != null) {
-                    selectTeamByBossColor(ctx)
-                    if (ctx.waitAndTapText("开始辩论", timeoutMs = 4000L, postDelayMs = 2200L)) {
-                        CommonPopupHandler.waitForBattleFinish(ctx)
-                    }
-                }
-            }
+            // 本区计划次数打完后，最后再确认一次是否刷出了新的庭审委托
+            handleSpawnedLawsuits(ctx, districtName, waitForBanner = true)
         }
 
+        // 所有区域打完后，确认当前仍在单个区域地图内（而非四区总览页），点击右下角 Lv.XX 徽章领成就奖励
+        claimFieldworkAchievementsInDistrict(ctx)
         CommonPopupHandler.returnToMainScreen(ctx)
     }
 
     /**
-     * 通过检查右下角区域名（如「长滩区」「嘉南区」）并点击右侧切区箭头，切换到指定区域。
+     * 检查并完成当前区域内刷出的庭审委托（包括刚打完第 5 次时先弹出「出现庭审委托」横幅、2 秒后才浮现「剩余血量」卡片的情况）。
+     * 返回 true 表示确实打完了一场庭审。
      */
+    private suspend fun handleSpawnedLawsuits(
+        ctx: AutomationContext,
+        districtName: String,
+        waitForBanner: Boolean = false
+    ): Boolean {
+        var foughtAny = false
+        if (waitForBanner) {
+            ctx.pause(900L)
+        }
+
+        repeat(3) {
+            val frame = ctx.captureAndOcr() ?: return foughtAny
+
+            // 若正在播放「出现庭审委托」红色横幅，耐心等待 2.5 秒让庭审卡片彻底浮现
+            if (frame.findContains("出现庭审委托") != null || frame.findContains("庭审委托") != null && frame.findContains("剩余血量") == null) {
+                ctx.status("检测到「出现庭审委托」，等待庭审任务刷新...")
+                ctx.waitForAnyText(listOf("剩余血量", "血量"), timeoutMs = 3800L)
+                ctx.pause(350L)
+                return@repeat
+            }
+
+            val mapRoi = NormalizedRoi(0f, 0.14f, 1f, 0.80f)
+            val lawsuit = frame.findContains("剩余血量", mapRoi)
+                ?: frame.findContains("血量", mapRoi)
+            if (lawsuit == null) {
+                return foughtAny
+            }
+
+            ctx.status("「$districtName」发现新刷出的庭审委托，开始处理")
+            ctx.tapItem(lawsuit, postDelayMs = 950L)
+
+            // 兼容：有些庭审点卡片后直接进组队页「开始辩论」，有些先弹卡片需点「开始处理 / 前往庭审」
+            if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 1500L) == null) {
+                ctx.waitAndTapAnyAlias(
+                    listOf("开始处理", "前往庭审", "开始庭审", "前往"),
+                    timeoutMs = 2000L,
+                    postDelayMs = 900L
+                )
+            }
+
+            if (ctx.waitForAnyText(listOf("开始辩论", "BOSS属性"), timeoutMs = 4500L) != null) {
+                selectTeamByBossColor(ctx)
+                if (ctx.waitAndTapText("开始辩论", timeoutMs = 3000L, postDelayMs = 1200L)) {
+                    CommonPopupHandler.waitForBattleFinish(ctx)
+                    foughtAny = true
+                    ctx.pause(900L)
+                } else {
+                    return foughtAny
+                }
+            } else {
+                return foughtAny
+            }
+        }
+        return foughtAny
+    }
+
+    private fun isInsideDistrictMap(frame: OcrFrame): Boolean {
+        return frame.findContains("疲劳值") != null ||
+            frame.findContains("劳值") != null ||
+            frame.findContains("委托搜寻中") != null ||
+            frame.findContains("所有区域疲劳值共用") != null
+    }
+
+    private suspend fun enterAnyFieldworkDistrict(ctx: AutomationContext, preferredDistrict: String): Boolean {
+        val allDistricts = listOf(preferredDistrict, "长滩区", "嘉南区", "锦兰区", "滨河区").distinct()
+        ctx.waitForAnyText(
+            listOf("法律援助", "专项咨询", "律所荣誉", "疲劳值", "劳值", "长滩区", "嘉南区", "锦兰区", "滨河区"),
+            timeoutMs = 6000L
+        )
+
+        repeat(6) {
+            val frame = ctx.captureAndOcr() ?: return@repeat
+            if (isInsideDistrictMap(frame)) return true
+
+            val districtHit = allDistricts.firstNotNullOfOrNull { name ->
+                frame.findContains(name, NormalizedRoi(0f, 0.60f, 0.96f, 0.95f))
+            }
+            if (districtHit != null) {
+                ctx.status("进入外勤区域：${districtHit.text}")
+                ctx.tapItem(districtHit, postDelayMs = 1100L)
+                return@repeat
+            }
+
+            val legalAid = frame.findContains("法律援助", NormalizedRoi(0.45f, 0.78f, 0.99f, 0.96f))
+            if (legalAid != null) {
+                ctx.status("点击「法律援助」展开四区")
+                ctx.tapItem(legalAid, postDelayMs = 950L)
+            } else {
+                val aidY = if (ctx.isTallScreen) 0.875f else 0.885f
+                ctx.status("按坐标点击右下角「法律援助」")
+                ctx.tapRelative(0.77f, aidY, postDelayMs = 950L)
+            }
+        }
+        return ctx.waitForAnyText(listOf("疲劳值", "劳值", "委托搜寻中", "所有区域疲劳值共用"), timeoutMs = 3000L) != null
+    }
+
+    /**
+     * 仅在单个区域地图内部（右下角有 Lv.XX 圆形徽章）点击进入「成就总览」领取可领奖励：
+     * 若当前意外处于四区总览页，先进入任一区域后再点右下角 Lv.XX 徽章。
+     */
+    private suspend fun claimFieldworkAchievementsInDistrict(ctx: AutomationContext) {
+        var mapFrame = ctx.captureAndOcr() ?: return
+
+        // 如果当前不在单个区域地图内（例如在四区选择页，没有右下角 Lv.XX 徽章），先进一个区
+        if (!isInsideDistrictMap(mapFrame)) {
+            ctx.log("当前不在单个区域地图内，先进入区域再检查右下角成就奖励")
+            if (!enterAnyFieldworkDistrict(ctx, "长滩区")) return
+            mapFrame = ctx.captureAndOcr() ?: return
+            if (!isInsideDistrictMap(mapFrame)) return
+        }
+
+        ctx.status("检查本区右下角成就奖励")
+        val lvBadge = mapFrame.findContains("Lv.", NormalizedRoi(0.72f, 0.78f, 0.99f, 0.96f))
+        if (lvBadge != null) {
+            ctx.tapItem(lvBadge, postDelayMs = 850L)
+        } else {
+            // 实测单个区域内右下角 Lv.XX 圆形徽章精确位于 (0.865, 0.875)
+            ctx.tapRelative(0.865f, 0.875f, postDelayMs = 850L)
+        }
+
+        if (ctx.waitForAnyText(listOf("成就总览", "初级", "高级"), timeoutMs = 2500L) != null) {
+            claimAllVisibleAchievementButtons(ctx)
+
+            // 顺手切一下「初级」检查是否有初级成就待领
+            if (ctx.waitAndTapText("初级", roi = NormalizedRoi(0.50f, 0.08f, 0.82f, 0.19f), timeoutMs = 1200L, postDelayMs = 550L)) {
+                claimAllVisibleAchievementButtons(ctx)
+            }
+
+            // 退回区域地图
+            ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 650L)
+        }
+    }
+
+    private suspend fun claimAllVisibleAchievementButtons(ctx: AutomationContext) {
+        repeat(6) {
+            val frame = ctx.captureAndOcr() ?: return
+            val claimBtn = frame.findExact("领取", NormalizedRoi(0.65f, 0.14f, 0.98f, 0.85f))
+            if (claimBtn != null) {
+                ctx.status("领取外勤成就奖励")
+                ctx.tapItem(claimBtn, postDelayMs = 650L)
+                CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
+            } else {
+                return
+            }
+        }
+    }
+
     private suspend fun switchToDistrict(ctx: AutomationContext, targetDistrict: String): Boolean {
         val labelRoi = NormalizedRoi(0.55f, 0.78f, 0.98f, 0.96f)
         repeat(5) {
@@ -152,7 +277,7 @@ class FieldworkTask : DailyTask {
                 return true
             }
             ctx.status("切换区域寻找「$targetDistrict」...")
-            ctx.tapRelative(0.96f, 0.48f, postDelayMs = 1500L)
+            ctx.tapRelative(0.96f, 0.48f, postDelayMs = 850L)
         }
         return false
     }
@@ -165,7 +290,7 @@ class FieldworkTask : DailyTask {
             return
         }
 
-        val topRightRoi = NormalizedRoi(0.50f, 0.02f, 0.96f, 0.10f)
+        val topRightRoi = NormalizedRoi(0.50f, 0.02f, 0.96f, 0.12f)
         val currentTeamItem = frame?.findContains("编组", roi = topRightRoi)
         if (currentTeamItem != null && currentTeamItem.text.contains(targetTeam)) {
             ctx.status("BOSS属性=${color.name}，当前已是$targetTeam")
@@ -174,19 +299,19 @@ class FieldworkTask : DailyTask {
 
         ctx.status("BOSS属性=${color.name}，切换至$targetTeam")
         if (currentTeamItem != null) {
-            ctx.tapItem(currentTeamItem, postDelayMs = 800L)
+            ctx.tapItem(currentTeamItem, postDelayMs = 500L)
         } else {
-            ctx.tapRelative(0.78f, 0.055f, postDelayMs = 800L)
+            ctx.tapRelative(0.78f, ctx.topBarY, postDelayMs = 500L)
         }
 
         val switched = ctx.waitAndTapText(
             targetTeam,
             roi = NormalizedRoi(0.45f, 0.08f, 0.96f, 0.45f),
-            timeoutMs = 2500L,
-            postDelayMs = 900L
+            timeoutMs = 2000L,
+            postDelayMs = 550L
         )
         if (!switched) {
-            ctx.log("下拉列表未找到「$targetTeam」，请确认编组名称为 编组1/编组2/编组3")
+            ctx.log("下拉列表未找到「$targetTeam」，请确认编组名称正确")
         }
     }
 }

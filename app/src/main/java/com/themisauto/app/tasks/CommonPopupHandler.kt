@@ -2,18 +2,12 @@ package com.themisauto.app.tasks
 
 import com.themisauto.app.engine.AutomationAbortException
 import com.themisauto.app.engine.AutomationContext
+import com.themisauto.app.ocr.NormalizedRoi
+import com.themisauto.app.ocr.OcrFrame
 import kotlinx.coroutines.delay
 
 /**
- * 通用异常兜底、弹窗处理、返回主界面与自动辩论等待工具（基于竖屏实录校准）。
- *
- * 兜底策略：
- * 1. 致命异常（异地登录/维护/更新）-> 立刻安全中止全部任务；
- * 2. 体力不足 / 消费提示 -> 绝不自动花晶片购买，强制点「取消」；
- * 3. 网络断线重连 -> 自动点「重新连接/重试」并等待恢复；
- * 4. 登录页 -> 自动点「点击进入」；
- * 5. 普通奖励/公告弹窗 -> 自动关闭；
- * 6. 卡在未知子页 -> 依次尝试顶部 Home 🏠 / 返回 < / 空白区点击，恢复回主界面。
+ * 通用异常兜底、弹窗处理、高速单帧返回主界面、复盘次数严格校验、复盘结算彻底关闭与自动辩论等待工具。
  */
 object CommonPopupHandler {
 
@@ -46,12 +40,12 @@ object CommonPopupHandler {
     )
 
     private val dismissKeywords = listOf(
+        "点击开启",
         "点击继续",
         "点击空白处继续",
         "点击任意位置继续",
         "点击屏幕继续",
         "今日不再提示",
-        "关闭",
         "知道了"
     )
 
@@ -68,109 +62,194 @@ object CommonPopupHandler {
         "思绪"
     )
 
-    suspend fun clearPopups(ctx: AutomationContext, maxAttempts: Int = 4) {
-        repeat(maxAttempts) {
-            val frame = ctx.captureAndOcr() ?: return
-
-            // 1. 致命状态：直接中止，绝不死循环
-            val fatal = fatalKeywords.firstOrNull { frame.findContains(it) != null }
-            if (fatal != null) {
-                throw AutomationAbortException("检测到「$fatal」，已安全停止")
-            }
-
-            // 2. 防误花钻石/体力不足：强制点取消或关闭，绝不点确定
-            val isDanger = dangerPurchaseKeywords.any { frame.findContains(it) != null }
-            if (isDanger) {
-                ctx.status("检测到体力不足/消费提示，安全取消")
-                val cancel = frame.findContains("取消") ?: frame.findContains("关闭")
-                if (cancel != null) {
-                    ctx.tapItem(cancel, postDelayMs = 900L)
-                } else {
-                    ctx.tapRelative(0.50f, 0.85f, postDelayMs = 900L)
-                }
-                return@repeat
-            }
-
-            // 3. 网络断线重连
-            val reconnect = reconnectKeywords.firstNotNullOfOrNull { frame.findContains(it) }
-            if (reconnect != null) {
-                ctx.status("检测到网络波动，尝试重连...")
-                val retryBtn = frame.findContains("重新连接")
-                    ?: frame.findContains("重试")
-                    ?: frame.findContains("确定")
-                    ?: reconnect
-                ctx.tapItem(retryBtn, postDelayMs = 3000L)
-                return@repeat
-            }
-
-            // 4. 掉回登录封面：自动点「点击进入」
-            val enterGame = frame.findContains("点击进入")
-            if (enterGame != null) {
-                ctx.status("检测到登录封面，重新进入游戏")
-                ctx.tapItem(enterGame, postDelayMs = 3500L)
-                return@repeat
-            }
-
-            // 5. 获得奖励弹窗
-            if (frame.findContains("获得奖励") != null) {
-                ctx.log("关闭「获得奖励」弹窗")
-                ctx.tapRelative(0.50f, 0.85f, postDelayMs = 800L)
-                return@repeat
-            }
-
-            // 6. 普通提示弹窗
-            val matched = dismissKeywords.firstNotNullOfOrNull { kw -> frame.findContains(kw) }
-            if (matched != null) {
-                ctx.log("处理通用弹窗：${matched.text}")
-                ctx.tapItem(matched, postDelayMs = 800L)
-            } else {
-                return
-            }
-        }
-    }
-
-    suspend fun isOnMainScreen(ctx: AutomationContext): Boolean {
-        val frame = ctx.captureAndOcr() ?: return false
+    private fun isMainScreenFrame(frame: OcrFrame): Boolean {
         val hits = mainScreenAnchors.count { anchor -> frame.findContains(anchor) != null }
         return hits >= 2
     }
 
     /**
-     * 尝试通过异常弹窗清理 + 顶部「主页 🏠」/「返回 <」/ 底部关闭「×」恢复回到游戏主界面。
+     * 对已抓取的一帧检查并处理弹窗；若处理了弹窗返回 true，否则返回 false（零多余 OCR）。
+     */
+    private suspend fun handlePopupInFrame(ctx: AutomationContext, frame: OcrFrame): Boolean {
+        val fatal = fatalKeywords.firstOrNull { frame.findContains(it) != null }
+        if (fatal != null) {
+            throw AutomationAbortException("检测到「$fatal」，已安全停止")
+        }
+
+        val isDanger = dangerPurchaseKeywords.any { frame.findContains(it) != null }
+        if (isDanger) {
+            ctx.status("检测到消耗/下载确认提示，安全取消")
+            val cancel = frame.findContains("取消") ?: frame.findContains("关闭")
+            if (cancel != null) {
+                ctx.tapItem(cancel, postDelayMs = 450L)
+            } else {
+                ctx.tapRelative(0.50f, 0.85f, postDelayMs = 450L)
+            }
+            return true
+        }
+
+        val reconnect = reconnectKeywords.firstNotNullOfOrNull { frame.findContains(it) }
+        if (reconnect != null) {
+            ctx.status("检测到网络波动，尝试重连...")
+            val retryBtn = frame.findContains("重新连接")
+                ?: frame.findContains("重试")
+                ?: frame.findContains("确定")
+                ?: reconnect
+            ctx.tapItem(retryBtn, postDelayMs = 2000L)
+            return true
+        }
+
+        val enterGame = frame.findContains("点击进入")
+        if (enterGame != null) {
+            ctx.status("检测到登录封面，重新进入游戏")
+            ctx.tapItem(enterGame, postDelayMs = 2200L)
+            return true
+        }
+
+        if (frame.findContains("获得奖励") != null) {
+            ctx.log("关闭「获得奖励」弹窗")
+            ctx.tapRelative(0.50f, 0.80f, postDelayMs = 420L)
+            return true
+        }
+
+        // 兜底：若停留在「通关奖励」结算画面（无返回键，只能点底部「结束」）
+        if (frame.findContains("通关奖励") != null) {
+            val endBtn = frame.findExact("结束", NormalizedRoi(0.20f, 0.55f, 0.80f, 0.96f))
+            if (endBtn != null) {
+                ctx.log("关闭「通关奖励」结算页面")
+                ctx.tapItem(endBtn, postDelayMs = 550L)
+            } else {
+                val endY = if (ctx.isTallScreen) 0.885f else 0.86f
+                ctx.tapRelative(0.50f, endY, postDelayMs = 550L)
+            }
+            return true
+        }
+
+        val matched = dismissKeywords.firstNotNullOfOrNull { kw -> frame.findContains(kw) }
+        if (matched != null) {
+            ctx.log("处理通用弹窗：${matched.text}")
+            ctx.tapItem(matched, postDelayMs = 420L)
+            return true
+        }
+        return false
+    }
+
+    suspend fun clearPopups(ctx: AutomationContext, maxAttempts: Int = 3) {
+        repeat(maxAttempts) {
+            val frame = ctx.captureAndOcr() ?: return
+            if (!handlePopupInFrame(ctx, frame)) return
+        }
+    }
+
+    suspend fun isOnMainScreen(ctx: AutomationContext): Boolean {
+        val frame = ctx.captureAndOcr() ?: return false
+        return isMainScreenFrame(frame)
+    }
+
+    /**
+     * 高速单帧 9:16 / 9:20 自适应返回主界面（每步仅 1 次 OCR，较旧版提速约 3 倍）：
      */
     suspend fun returnToMainScreen(ctx: AutomationContext, maxSteps: Int = 7): Boolean {
         repeat(maxSteps) { step ->
-            if (isOnMainScreen(ctx)) return true
-            clearPopups(ctx, maxAttempts = 2)
-            if (isOnMainScreen(ctx)) return true
+            val curFrame = ctx.captureAndOcr() ?: return@repeat
+            if (isMainScreenFrame(curFrame)) return true
+            if (handlePopupInFrame(ctx, curFrame)) return@repeat
 
-            val curFrame = ctx.captureAndOcr()
-            // 特殊页面 1：游戏内「手机」界面，点底部居中电源退出键 (0.50, 0.915)
-            if (curFrame != null && (curFrame.findContains("大数据中心") != null || curFrame.findContains("通话记录") != null)) {
+            val topY = ctx.topBarY
+
+            // 特殊页面 1：游戏内手机桌面（必须同时匹配「短消息」或「通话记录」，避免误判基地资料室）
+            val isPhoneDesktop = curFrame.findContains("大数据中心") != null &&
+                (curFrame.findContains("短消息") != null || curFrame.findContains("通话记录") != null)
+            if (isPhoneDesktop) {
                 ctx.log("检测到游戏内手机界面，点击底部退出键")
-                ctx.tapRelative(0.50f, 0.915f, postDelayMs = 1100L)
-                if (isOnMainScreen(ctx)) return true
+                val exitY = if (ctx.isTallScreen) 0.88f else 0.915f
+                ctx.tapRelative(0.50f, exitY, postDelayMs = 650L)
+                return@repeat
             }
 
-            // 特殊页面 2：逸梦界面（顶部只有 < 和 ?，没有 Home 键！），只点左上角 < (0.095, 0.045)
-            val isYimeng = curFrame != null && (curFrame.findContains("珍藏") != null || curFrame.findContains("建筑") != null || curFrame.findContains("梦笺") != null)
-            ctx.log("尝试恢复回主界面 (${step + 1}/$maxSteps)")
-            ctx.tapRelative(0.095f, 0.045f, postDelayMs = 1100L)
-            if (isOnMainScreen(ctx)) return true
+            // 特殊页面 2：「你我之间」主页 -> 直接点顶部 🏠 (0.23, topY) 一步回主界面
+            val isHeartHome = curFrame.findContains("日常记录") != null || curFrame.findContains("点滴日常") != null
+            if (isHeartHome) {
+                ctx.log("你我之间主页 -> 点击顶部 🏠 返回主界面")
+                ctx.tapRelative(0.23f, topY, postDelayMs = 750L)
+                return@repeat
+            }
 
-            // 仅在非逸梦页且非帮助弹窗时，尝试点击第二颗 Home 图标 (0.265, 0.045)
-            if (!isYimeng && step >= 1) {
-                ctx.tapRelative(0.265f, 0.045f, postDelayMs = 1100L)
-                if (isOnMainScreen(ctx)) return true
+            // 特殊页面 3：居中模态弹窗（道具详情「获取途径」/ 关卡详情「事件概述」「推荐战力」「复盘」）
+            val hasCenterModal = curFrame.findContains("获取途径") != null ||
+                curFrame.findContains("用途描述") != null ||
+                curFrame.findContains("事件概述") != null ||
+                curFrame.findContains("推荐战力") != null
+            if (hasCenterModal) {
+                ctx.log("关闭居中详情弹窗")
+                val closeY = if (curFrame.findContains("事件概述") != null || curFrame.findContains("推荐战力") != null) {
+                    0.885f
+                } else {
+                    0.855f
+                }
+                ctx.tapRelative(0.50f, closeY, postDelayMs = 500L)
+                return@repeat
+            }
+
+            // 特殊页面 4：「逸梦」（顶部只有 < 和 ?，绝不能点 0.255 否则打开 ? 帮助）
+            val isYimeng = curFrame.findContains("珍藏") != null ||
+                curFrame.findContains("建筑") != null ||
+                curFrame.findContains("梦笺") != null
+
+            ctx.log("尝试恢复回主界面 (${step + 1}/$maxSteps)")
+            if (isYimeng) {
+                ctx.tapRelative(0.10f, topY, postDelayMs = 700L)
+            } else if (step % 2 == 0) {
+                // 常规子页面：先点 🏠 (0.255, topY) 一步回主界面
+                ctx.tapRelative(0.255f, topY, postDelayMs = 700L)
+            } else {
+                // 若该页没有 🏠，点左上 < (0.10, topY) 退一层
+                ctx.tapRelative(0.10f, topY, postDelayMs = 650L)
             }
         }
         return isOnMainScreen(ctx)
     }
 
     /**
-     * 严格校准「复盘确认」弹窗中的复盘次数（锚定「复盘次数」同行 Y 坐标精准点「-」/「+」）。
-     * 安全红线：只有 OCR 明确确认当前次数 == targetTimes 才返回 true；
-     * 若多次调整后仍不一致，立刻点击「取消」并返回 false，绝不盲点「确定」！
+     * 等待复盘「通关奖励」结算页面出现并彻底点掉「结束」按钮。
+     * 解决「动画未播完时首击被吞、单次点击后画面未真正关闭」的问题：循环确认直至「通关奖励」与「结束」均消失。
+     */
+    suspend fun dismissSweepResult(ctx: AutomationContext, timeoutMs: Long = 16_000L): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var sawOrClicked = false
+        while (System.currentTimeMillis() < deadline) {
+            val frame = ctx.captureAndOcr()
+            if (frame != null) {
+                val endBtn = frame.findExact("结束", NormalizedRoi(0.20f, 0.55f, 0.80f, 0.96f))
+                val isRewardScreen = frame.findContains("通关奖励") != null ||
+                    frame.findContains("ROUND", ignoreCase = true) != null
+
+                if (endBtn != null) {
+                    ctx.status("复盘结算：点击「结束」")
+                    ctx.tapItem(endBtn, postDelayMs = 650L)
+                    sawOrClicked = true
+                    continue
+                }
+                if (isRewardScreen) {
+                    sawOrClicked = true
+                    // 奖励仍在滑入动画，或「结束」字距太宽未认出 -> 点击底部「结束」位置推进/关闭
+                    val endY = if (ctx.isTallScreen) 0.885f else 0.86f
+                    ctx.tapRelative(0.50f, endY, postDelayMs = 600L)
+                    continue
+                }
+                if (sawOrClicked) {
+                    // 确认已经离开通关奖励界面
+                    return true
+                }
+            }
+            delay(300L)
+        }
+        return sawOrClicked
+    }
+
+    /**
+     * 严格校准「复盘确认」弹窗中的复盘次数（实测 vivo X200：「-」x=0.325，「+」x=0.675，Y 锚定「复盘次数」）。
+     * 安全红线：只有 OCR 明确确认当前次数 == targetTimes 才返回 true；否则点「取消」返回 false，绝不盲点「确定」。
      */
     suspend fun adjustSweepCountStrict(ctx: AutomationContext, targetTimes: Int): Boolean {
         repeat(5) {
@@ -182,7 +261,7 @@ object CommonPopupHandler {
 
             if (currentTimes == null) {
                 ctx.log("未能读取复盘确认弹窗中的次数，等待重试")
-                ctx.pause(400L, jitterMs = 0L)
+                ctx.pause(280L, jitterMs = 0L)
                 return@repeat
             }
 
@@ -191,24 +270,22 @@ object CommonPopupHandler {
                 return true
             }
 
-            // 锚定「复盘次数」同一行的 Y 坐标（实测「-」在 x≈0.405，「+」在 x≈0.720）
             val rowLabel = frame.findContains("复盘次数")
             val rowY = if (rowLabel != null && frame.height > 0) {
-                (rowLabel.centerY / frame.height).coerceIn(0.45f, 0.62f)
+                (rowLabel.centerY / frame.height).coerceIn(0.40f, 0.62f)
             } else {
-                0.535f
+                if (ctx.isTallScreen) 0.470f else 0.530f
             }
 
             if (currentTimes > targetTimes) {
                 ctx.status("调整复盘次数：$currentTimes -> ${currentTimes - 1}")
-                ctx.tapRelative(0.405f, rowY, postDelayMs = 600L)
+                ctx.tapRelative(0.325f, rowY, postDelayMs = 320L)
             } else {
                 ctx.status("调整复盘次数：$currentTimes -> ${currentTimes + 1}")
-                ctx.tapRelative(0.720f, rowY, postDelayMs = 600L)
+                ctx.tapRelative(0.675f, rowY, postDelayMs = 320L)
             }
         }
 
-        // 最后再严格复核一次
         val finalFrame = ctx.captureAndOcr()
         val finalTimes = finalFrame?.findContains("次复盘")?.text?.let {
             Regex("(\\d+)\\s*次复盘").find(it)?.groupValues?.get(1)?.toIntOrNull()
@@ -219,7 +296,7 @@ object CommonPopupHandler {
         }
 
         ctx.status("复盘次数校准未达目标（当前=$finalTimes，目标=$targetTimes），安全取消不开始")
-        ctx.waitAndTapText("取消", timeoutMs = 2000L, postDelayMs = 800L)
+        ctx.waitAndTapText("取消", timeoutMs = 2000L, postDelayMs = 500L)
         return false
     }
 
@@ -235,18 +312,22 @@ object CommonPopupHandler {
         while (System.currentTimeMillis() < deadline) {
             val frame = ctx.captureAndOcr()
             if (frame != null) {
-                // 检查网络断线或致命错误
                 if (reconnectKeywords.any { frame.findContains(it) != null } ||
                     fatalKeywords.any { frame.findContains(it) != null }
                 ) {
-                    clearPopups(ctx, maxAttempts = 2)
+                    handlePopupInFrame(ctx, frame)
                     continue
                 }
 
-                val endBtn = frame.findExact("结束")
+                val endBtn = frame.findExact("结束", NormalizedRoi(0.20f, 0.55f, 0.80f, 0.96f))
                 if (endBtn != null) {
                     ctx.status("辩论结算：点击「结束」")
-                    ctx.tapItem(endBtn, postDelayMs = 1400L)
+                    ctx.tapItem(endBtn, postDelayMs = 700L)
+                    // 确认确实已退出结算画面
+                    val check = ctx.captureAndOcr()
+                    if (check?.findExact("结束", NormalizedRoi(0.20f, 0.55f, 0.80f, 0.96f)) != null) {
+                        ctx.tapItem(endBtn, postDelayMs = 700L)
+                    }
                     return true
                 }
                 if (frame.findContains("辩论胜利") != null ||
@@ -254,15 +335,15 @@ object CommonPopupHandler {
                     frame.findContains("点击继续") != null
                 ) {
                     ctx.status("辩论结束，点击继续结算")
-                    ctx.tapRelative(0.50f, 0.85f, postDelayMs = 1200L)
+                    ctx.tapRelative(0.50f, 0.80f, postDelayMs = 650L)
                     continue
                 }
                 if (frame.findContains("庭审结束") != null) {
                     val finish = frame.findContains("结束")
                     if (finish != null) {
-                        ctx.tapItem(finish, postDelayMs = 1500L)
+                        ctx.tapItem(finish, postDelayMs = 750L)
                     } else {
-                        ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
+                        ctx.tapRelative(0.50f, 0.85f, postDelayMs = 750L)
                     }
                     return true
                 }
@@ -270,7 +351,7 @@ object CommonPopupHandler {
                     return true
                 }
             }
-            delay(2500L)
+            delay(1200L)
         }
         ctx.log("等待辩论结束超时")
         return false
