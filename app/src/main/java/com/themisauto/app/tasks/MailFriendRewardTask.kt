@@ -68,9 +68,8 @@ class MailFriendRewardTask : DailyTask {
                 postDelayMs = 850L
             )
             if (!tappedTask) {
-                val taskY = if (ctx.isTallScreen) 0.295f else 0.27f
                 ctx.log("OCR 未命中「任务」，按坐标点击左侧任务图标")
-                ctx.tapRelative(0.075f, taskY, postDelayMs = 850L)
+                ctx.tapRelative(0.075f, ctx.taskIconY, postDelayMs = 850L)
             }
             if (ctx.waitForAnyText(listOf("每日", "每周", "距离刷新剩余"), timeoutMs = 3000L) != null) {
                 val claimedDaily = ctx.waitAndTapAnyAlias(

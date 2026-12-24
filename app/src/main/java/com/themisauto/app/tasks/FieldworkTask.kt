@@ -282,36 +282,77 @@ class FieldworkTask : DailyTask {
         return false
     }
 
+    /**
+     * 按 BOSS 属性颜色自动切换编组：
+     * 1) 优先按默认名「编组1~5」精确匹配；
+     * 2) 兼容已修改自定义编组名（如「逻辑队 / 左然队」）的玩家：若下拉列表未找到「编组X」，
+     *    自动按编组下拉列表从上到下的第 N 项位置点击选择！
+     */
     private suspend fun selectTeamByBossColor(ctx: AutomationContext) {
         val (frame, color) = ctx.detectColorRightOfText("BOSS属性")
         val targetTeam = FieldworkConfig.getTeamForColor(color)
-        if (targetTeam == null) {
+        val targetIndex = FieldworkConfig.getTeamIndexForColor(color)
+        if (targetTeam == null || targetIndex == null) {
             ctx.log("未能识别 BOSS 属性颜色，保持当前编组")
             return
         }
 
-        val topRightRoi = NormalizedRoi(0.50f, 0.02f, 0.96f, 0.12f)
+        val topRightRoi = NormalizedRoi(0.50f, 0.02f, 0.96f, 0.13f)
         val currentTeamItem = frame?.findContains("编组", roi = topRightRoi)
         if (currentTeamItem != null && currentTeamItem.text.contains(targetTeam)) {
             ctx.status("BOSS属性=${color.name}，当前已是$targetTeam")
             return
         }
 
-        ctx.status("BOSS属性=${color.name}，切换至$targetTeam")
+        ctx.status("BOSS属性=${color.name}，切换至第 $targetIndex 编组 ($targetTeam)")
         if (currentTeamItem != null) {
-            ctx.tapItem(currentTeamItem, postDelayMs = 500L)
+            ctx.tapItem(currentTeamItem, postDelayMs = 550L)
         } else {
-            ctx.tapRelative(0.78f, ctx.topBarY, postDelayMs = 500L)
+            // 玩家改过编组名时顶部下拉框中心固定位于 (0.76, topBarY)
+            ctx.tapRelative(0.76f, ctx.topBarY, postDelayMs = 550L)
         }
 
-        val switched = ctx.waitAndTapText(
+        val dropdownTop = (ctx.topBarY + 0.022f).coerceIn(0.05f, 0.14f)
+        val dropdownBottom = (ctx.topBarY + 0.38f).coerceAtMost(0.54f)
+        val dropdownRoi = NormalizedRoi(0.48f, dropdownTop, 0.94f, dropdownBottom)
+
+        // 先按默认名「编组X」匹配
+        val switchedByName = ctx.waitAndTapText(
             targetTeam,
-            roi = NormalizedRoi(0.45f, 0.08f, 0.96f, 0.45f),
-            timeoutMs = 2000L,
+            roi = dropdownRoi,
+            timeoutMs = 1400L,
             postDelayMs = 550L
         )
-        if (!switched) {
-            ctx.log("下拉列表未找到「$targetTeam」，请确认编组名称正确")
+        if (switchedByName) return
+
+        // 兼容自定义编组名：读取下拉列表内全部文本项，按 Y 从上到下分组，直接点第 targetIndex 项
+        val dropFrame = ctx.captureAndOcr()
+        if (dropFrame != null && dropFrame.height > 0) {
+            val rowItems = dropFrame.items
+                .filter { item ->
+                    val rx = item.centerX / dropFrame.width.coerceAtLeast(1)
+                    val ry = item.centerY / dropFrame.height
+                    rx in 0.52f..0.92f && ry in dropdownTop..dropdownBottom && item.text.length <= 14
+                }
+                .sortedBy { it.centerY }
+            val distinctRows = mutableListOf<com.themisauto.app.ocr.OcrTextItem>()
+            for (item in rowItems) {
+                val last = distinctRows.lastOrNull()
+                if (last == null || (item.centerY - last.centerY) / dropFrame.height > 0.022f) {
+                    distinctRows.add(item)
+                }
+            }
+            val slotItem = distinctRows.getOrNull(targetIndex - 1)
+            if (slotItem != null) {
+                ctx.status("兼容自定义编组名：点击下拉第 $targetIndex 项「${slotItem.text}」")
+                ctx.tapItem(slotItem, postDelayMs = 550L)
+                return
+            }
         }
+
+        // 兜底按等距行高点击第 targetIndex 项
+        val fallbackSlotY = (ctx.topBarY + 0.052f + (targetIndex - 1) * 0.046f).coerceIn(0.08f, 0.48f)
+        ctx.log("按槽位坐标点击编组第 $targetIndex 项")
+        ctx.tapRelative(0.76f, fallbackSlotY, postDelayMs = 550L)
     }
 }

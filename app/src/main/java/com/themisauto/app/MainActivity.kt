@@ -28,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.themisauto.app.databinding.ActivityMainBinding
 import com.themisauto.app.engine.AnomalyConfig
@@ -160,6 +161,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupPermissionButtons() {
+        binding.btnBrandGuide.setOnClickListener {
+            showBrandPermissionGuideDialog()
+        }
+
         binding.btnShizuku.setOnClickListener {
             if (!ShizukuController.isBinderAlive) {
                 Toast.makeText(this, "请先打开 Shizuku App 并启动服务", Toast.LENGTH_LONG).show()
@@ -429,6 +434,11 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "已停止全部服务", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnClearLog.setOnClickListener {
+            AutomationRunner.clearLogs()
+            Toast.makeText(this, "已清空运行日志", Toast.LENGTH_SHORT).show()
+        }
+
         binding.btnCopyLog.setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("ThemisAutoLog", AutomationRunner.logText.value))
@@ -505,8 +515,77 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getColor(this, if (allReady) R.color.status_ok else R.color.status_warn)
         )
 
+        val (realW, realH) = getRealScreenSize()
+        val ratio = if (realW > 0) realH.toFloat() / realW.toFloat() else 0f
+        val statusResId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusPx = if (statusResId > 0) resources.getDimensionPixelSize(statusResId) else 0
+
         AutomationRunner.appendLog(
-            "[自检] 设备=${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT}) | Shizuku=$shizukuReady | 无障碍=$accOk | 系统列表=$inSystemList"
+            "[自检] 设备=${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT}) | " +
+                "屏幕=${realW}x${realH}(比=${"%.2f".format(ratio)},状态栏=${statusPx}px) | " +
+                "Shizuku=$shizukuReady | 无障碍=$accOk | 系统列表=$inSystemList"
         )
+    }
+
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    /**
+     * 按当前手机品牌展示对应的权限与保活引导（帮助不同机型用户快速一次配好）。
+     */
+    private fun showBrandPermissionGuideDialog() {
+        val brand = Build.MANUFACTURER.lowercase()
+        val (title, guide) = when {
+            brand.contains("vivo") || brand.contains("iqoo") -> "vivo / iQOO（OriginOS）配置引导" to """
+                1. 触控模式：OriginOS 对侧载应用的无障碍服务管控较严（可能几秒后自动关闭），强烈推荐使用 Shizuku 模式。
+                2. Shizuku 激活：安装并打开 Shizuku → 无线调试配对启动 → 回到本助手点「授权连接」。
+                3. 必要权限：开启「悬浮窗权限」与「屏幕截图权限」（选「整个屏幕」）。
+                4. 后台保活：应用信息 → 耗电管理改为「允许后台高耗电」，并在多任务界面下拉加锁。
+            """.trimIndent()
+
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> "小米 / Redmi（HyperOS / MIUI）配置引导" to """
+                1. 触控模式：可直接开启「无障碍服务」；若提示受限设置，先去 应用信息 → 右上角更多 →「允许受限制的设置」，也可直接使用 Shizuku。
+                2. 必要权限：开启「悬浮窗权限」、「后台弹出界面」与「屏幕截图权限」。
+                3. 后台保活：省电策略选「无限制」，打开「自启动」，多任务卡片长按加锁。
+            """.trimIndent()
+
+            brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") -> "OPPO / 一加 / 真我（ColorOS）配置引导" to """
+                1. 触控模式：优先尝试开启「无障碍服务」（若按钮置灰，在 应用信息 → 右上角三点 → 允许受限制的设置）；或使用 Shizuku。
+                2. 必要权限：开启「悬浮窗权限」与「屏幕截图权限」。
+                3. 后台保活：耗电管理开启「允许完全后台行为」与「允许自启动」，多任务界面加锁。
+            """.trimIndent()
+
+            brand.contains("huawei") || brand.contains("honor") -> "华为 / 荣耀（HarmonyOS / MagicOS）配置引导" to """
+                1. 触控模式：直接开启「无障碍服务」通常即可稳定运行（如遇自动关闭可改用 Shizuku）。
+                2. 必要权限：开启「悬浮窗权限」与「屏幕截图权限」。
+                3. 后台保活：应用启动管理改为「手动管理」并全开三项开关，电池优化设为「不允许」。
+            """.trimIndent()
+
+            brand.contains("samsung") -> "三星（One UI）配置引导" to """
+                1. 触控模式：开启「无障碍服务」（Android 13+ 若提示受限，在 应用信息 → 右上角三点 → 允许受限设置），或使用 Shizuku。
+                2. 必要权限：开启「出现在其他应用上（悬浮窗）」与「屏幕截图权限」。
+                3. 后台保活：电池设为「不受限制」，避免后台截屏服务被回收。
+            """.trimIndent()
+
+            else -> "通用 Android 机型配置引导" to """
+                1. 触控模式：Shizuku 与无障碍服务二选一即可；Android 13~15 若无障碍提示「受限设置」，先去 应用信息 → 右上角更多 →「允许受限制的设置」。
+                2. 必要权限：开启「悬浮窗权限」与「屏幕截图权限」（授权时选整个屏幕）。
+                3. 后台保活：将本应用电池优化设为「不受限制」。
+                4. 屏幕适配：切回游戏主界面点「开始」后，助手会自动识别当前分辨率并动态标定安全区坐标。
+            """.trimIndent()
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(guide)
+            .setPositiveButton("我知道了", null)
+            .show()
     }
 }

@@ -50,6 +50,13 @@ object AutomationRunner {
         }
     }
 
+    fun clearLogs() {
+        synchronized(logLines) {
+            logLines.clear()
+            _logText.value = "日志已清空，等待启动..."
+        }
+    }
+
     fun startSelectedTasks() {
         startTasks(TaskRegistry.selectedTasks())
     }
@@ -85,6 +92,9 @@ object AutomationRunner {
         // 记录点击「开始」时当前前台游戏包名，防止中途切出游戏误点其他应用
         val lockedGamePkg = driver.currentForegroundPackage()
 
+        val statusBarResId = capture.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusBarPx = if (statusBarResId > 0) capture.resources.getDimensionPixelSize(statusBarResId) else 0
+
         _isRunning.value = true
         currentJob = scope.launch {
             val ctx = AutomationContext(
@@ -92,6 +102,7 @@ object AutomationRunner {
                 inputDriver = driver,
                 ocrEngine = ocrEngine,
                 targetGamePackage = lockedGamePkg,
+                statusBarHeightPx = statusBarPx,
                 onStatus = { updateStatus(it) },
                 onLog = { appendLog(it) }
             )

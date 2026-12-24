@@ -143,16 +143,21 @@ object CommonPopupHandler {
 
     suspend fun isOnMainScreen(ctx: AutomationContext): Boolean {
         val frame = ctx.captureAndOcr() ?: return false
-        return isMainScreenFrame(frame)
+        val ok = isMainScreenFrame(frame)
+        if (ok) ctx.calibrateFromMainScreen(frame)
+        return ok
     }
 
     /**
-     * 高速单帧 9:16 / 9:20 自适应返回主界面（每步仅 1 次 OCR，较旧版提速约 3 倍）：
+     * 高速单帧 9:16 / 9:20 自适应返回主界面（每步仅 1 次 OCR，命中主界面时自动执行视口标定）：
      */
     suspend fun returnToMainScreen(ctx: AutomationContext, maxSteps: Int = 7): Boolean {
         repeat(maxSteps) { step ->
             val curFrame = ctx.captureAndOcr() ?: return@repeat
-            if (isMainScreenFrame(curFrame)) return true
+            if (isMainScreenFrame(curFrame)) {
+                ctx.calibrateFromMainScreen(curFrame)
+                return true
+            }
             if (handlePopupInFrame(ctx, curFrame)) return@repeat
 
             val topY = ctx.topBarY

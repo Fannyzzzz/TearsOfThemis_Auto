@@ -70,6 +70,13 @@ object FieldworkConfig {
 
     fun getTeamForColor(color: AttributeColor): String? = colorTeams[color]
 
+    /** 返回 1..5 对应第几个编组槽位（兼容已改自定义编组名的玩家按位置选择）。 */
+    fun getTeamIndexForColor(color: AttributeColor): Int? {
+        val name = colorTeams[color] ?: return null
+        val idx = availableTeams.indexOf(name)
+        return if (idx >= 0) idx + 1 else null
+    }
+
     fun cycleTeamForColor(context: Context, color: AttributeColor): String {
         val current = colorTeams[color] ?: "编组1"
         val idx = availableTeams.indexOf(current).coerceAtLeast(0)

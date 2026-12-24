@@ -13,9 +13,9 @@ import kotlinx.coroutines.delay
 import kotlin.random.Random
 
 enum class AttributeColor {
-    BLUE,   // 逻辑（蓝）-> 编组1
-    RED,    // 共情（红/粉）-> 编组2
-    GREEN,  // 直觉（绿）-> 编组3
+    BLUE,   // 逻辑（蓝）-> 默认编组1
+    RED,    // 共情（红/粉）-> 默认编组2
+    GREEN,  // 直觉（绿）-> 默认编组3
     UNKNOWN
 }
 
@@ -23,13 +23,15 @@ class AutomationAbortException(message: String) : Exception(message)
 
 /**
  * 提供给各个日常任务的高层自动化上下文：
- * 统一封装截屏、离线 OCR、颜色检测、找字点击、拖拽、悬浮窗点击穿透保护、等待与日志输出。
+ * - 支持全机型屏幕比例（16:9 / 19:9 / 19.5:9 / 20:9 / 21:9 等）与挖孔安全区的连续自适应 + 主界面 OCR 实时动态标定；
+ * - 统一封装截屏、离线 OCR、颜色检测、找字点击、拖拽、悬浮窗点击穿透保护与日志输出。
  */
 class AutomationContext(
     private val captureService: ScreenCaptureService,
     private val inputDriver: InputDriver,
     private val ocrEngine: OcrEngine,
     private val targetGamePackage: String?,
+    private val statusBarHeightPx: Int = 0,
     private val onStatus: (String) -> Unit,
     private val onLog: (String) -> Unit
 ) {
@@ -39,27 +41,103 @@ class AutomationContext(
         private set
     private var consecutiveCaptureFailures: Int = 0
 
-    /**
-     * 全面屏比例自适应（如 vivo X200 1260x2800 宽高比 2.22 vs 16:9 模拟器 1.78）。
-     */
+    // 主界面实时 OCR 锚点动态标定值（首次进入主界面自动测量，通吃任意品牌与屏幕比例）
+    private var calibratedTopBarY: Float? = null
+    private var calibratedMainMenuY: Float? = null
+    private var calibratedTaskIconY: Float? = null
+    private var calibratedBottomTabY: Float? = null
+    private var calibratedBottomClaimY: Float? = null
+    private var hasLoggedCalibration: Boolean = false
+
+    val aspectRatio: Float
+        get() = if (lastScreenWidth > 0 && lastScreenHeight > 0) {
+            lastScreenHeight.toFloat() / lastScreenWidth.toFloat()
+        } else {
+            2.0f
+        }
+
+    /** 是否为长屏/挖孔全面屏（19.5:9 / 20:9 / 21:9 等） */
     val isTallScreen: Boolean
-        get() = lastScreenWidth > 0 && (lastScreenHeight.toFloat() / lastScreenWidth.toFloat()) >= 2.02f
+        get() = lastScreenWidth > 0 && aspectRatio >= 1.98f
 
-    /** 顶部返回 < / 主页 🏠 / 编辑图标的中心 Y 比例（实测 9:20=0.075, 9:16=0.036） */
+    /** 估算顶部安全留白比例（优先结合系统状态栏高度，否则按屏幕宽高比连续插值） */
+    private val estimatedSafeTopRatio: Float
+        get() {
+            if (lastScreenHeight <= 0 || lastScreenWidth <= 0) return 0f
+            if (aspectRatio < 1.88f) return 0f
+            val ratioBased = ((aspectRatio - 1.78f) * 0.095f).coerceIn(0f, 0.055f)
+            val statusBased = if (statusBarHeightPx > 0) {
+                (statusBarHeightPx.toFloat() / lastScreenHeight.toFloat()).coerceIn(0f, 0.060f)
+            } else {
+                ratioBased
+            }
+            return maxOf(ratioBased, statusBased * 0.95f).coerceIn(0f, 0.058f)
+        }
+
+    /** 顶部返回 < / 主页 🏠 / 编辑图标的中心 Y 比例（自动适配 16:9 / 19.5:9 / 20:9 / 21:9） */
     val topBarY: Float
-        get() = if (isTallScreen) 0.075f else 0.036f
+        get() = calibratedTopBarY ?: (estimatedSafeTopRatio + 0.034f).coerceIn(0.034f, 0.090f)
 
-    /** 主界面左上角 4 格菜单（及展开后的 公告/好友/邮箱 图标）Y 比例（实测 9:20=0.165, 9:16=0.135） */
+    /** 主界面左上角 4 格菜单（及展开后的 公告/好友/邮箱 图标）Y 比例 */
     val mainMenuY: Float
-        get() = if (isTallScreen) 0.165f else 0.135f
+        get() = calibratedMainMenuY ?: (estimatedSafeTopRatio + 0.125f).coerceIn(0.128f, 0.195f)
+
+    /** 主界面左侧「任务」图标的 Y 比例 */
+    val taskIconY: Float
+        get() = calibratedTaskIconY ?: (mainMenuY + 0.128f).coerceIn(0.24f, 0.34f)
 
     /** 主界面底栏（逸梦 / 思绪 / 女神之影 / 基地&沙龙 / 未名日程）图标中心 Y 比例 */
     val bottomTabY: Float
-        get() = if (isTallScreen) 0.905f else 0.945f
+        get() = calibratedBottomTabY ?: (0.945f - ((aspectRatio - 1.78f).coerceAtLeast(0f) * 0.09f)).coerceIn(0.885f, 0.950f)
 
-    /** 任务/好友/邮箱页面右下角「一键领取」兜底 Y 比例（实测 9:20=0.895, 9:16=0.945） */
+    /** 任务/好友/邮箱页面右下角「一键领取」兜底 Y 比例 */
     val bottomClaimY: Float
-        get() = if (isTallScreen) 0.895f else 0.945f
+        get() = calibratedBottomClaimY ?: (bottomTabY - 0.008f).coerceIn(0.875f, 0.950f)
+
+    /**
+     * 在主界面根据实际 OCR 锚点（底栏文字、左侧「任务」、左上头像区）自动标定当前机型的精确安全区坐标。
+     * 不依赖写死的单机型坐标，实现多品牌、多比例全面屏开箱即用。
+     */
+    fun calibrateFromMainScreen(frame: OcrFrame) {
+        if (frame.width <= 0 || frame.height <= 0) return
+
+        // 1. 标定底栏 Y：收集主界面底栏 5 个标签的实际 Y 取中位数
+        val bottomRoi = NormalizedRoi(0f, 0.84f, 1f, 0.995f)
+        val bottomAnchors = listOf("逸梦", "思绪", "女神之影", "基地&沙龙", "基地沙龙", "未名日程", "未名口程")
+        val bottomYs = bottomAnchors.mapNotNull { kw ->
+            frame.findContains(kw, bottomRoi)?.let { it.centerY / frame.height }
+        }.sorted()
+        if (bottomYs.isNotEmpty()) {
+            val medianLabelY = bottomYs[bottomYs.size / 2]
+            calibratedBottomTabY = (medianLabelY - 0.024f).coerceIn(0.865f, 0.955f)
+            calibratedBottomClaimY = (calibratedBottomTabY!! - 0.008f).coerceIn(0.855f, 0.952f)
+        }
+
+        // 2. 标定左侧「任务」与左上 4 格菜单 Y（实测 9:16 与 9:20 两者间距恒为 ~0.128）
+        val taskHit = frame.findContains("任务", NormalizedRoi(0f, 0.20f, 0.22f, 0.42f))
+        if (taskHit != null) {
+            val ty = (taskHit.centerY / frame.height).coerceIn(0.22f, 0.36f)
+            calibratedTaskIconY = ty
+            calibratedMainMenuY = (ty - 0.128f).coerceIn(0.115f, 0.210f)
+        }
+
+        // 3. 结合左上「Lv.」与系统状态栏计算顶栏返回/主页图标 Y
+        val lvHit = frame.findContains("Lv.", NormalizedRoi(0f, 0.02f, 0.24f, 0.15f))
+        if (lvHit != null) {
+            val lvY = lvHit.centerY / frame.height
+            // 9:20 主界面 Lv.80 在 y≈0.095 (topBarY=0.075)；9:16 Lv.80 在 y≈0.056 (topBarY=0.036)
+            calibratedTopBarY = (lvY - 0.020f).coerceIn(0.032f, 0.095f)
+        }
+
+        if (!hasLoggedCalibration && (bottomYs.isNotEmpty() || taskHit != null || lvHit != null)) {
+            hasLoggedCalibration = true
+            log(
+                "[视口标定] ${frame.width}x${frame.height} (比=${"%.2f".format(aspectRatio)}) | " +
+                    "topBar=${"%.3f".format(topBarY)} menu=${"%.3f".format(mainMenuY)} " +
+                    "task=${"%.3f".format(taskIconY)} bottomTab=${"%.3f".format(bottomTabY)}"
+            )
+        }
+    }
 
     /**
      * 安全防线：若检测到用户切出了游戏（来电/切到微信/回到桌面），立刻中止防止在其他 App 里误点。
