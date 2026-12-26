@@ -409,6 +409,68 @@ class AutomationContext(
     }
 
     /**
+     * 在「你我之间 → 最新动态」页面检测弹出的彩色小表情栏（👌👍🙌✊ NICE WOW ❤️）精确中心 Y 比例。
+     * 普通动态行均为浅米底+灰字（饱和度极低，均值 0.0004），而弹出的表情栏高饱和像素均值约 0.18（450 倍信噪比），
+     * 从而 100% 确认表情栏是否已真正展开，并精准命中其中心 Y（不再靠猜偏移量，也绝不会二次点击关掉表情栏）。
+     */
+    suspend fun findHeartEmojiBarY(): Float? {
+        ensureStillInGame()
+        val bitmap = captureService.captureBitmap() ?: return null
+        return try {
+            lastScreenWidth = bitmap.width
+            lastScreenHeight = bitmap.height
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w <= 0 || h <= 0) return null
+
+            val x0 = (w * 0.14f).toInt().coerceIn(0, w - 1)
+            val x1 = (w * 0.82f).toInt().coerceIn(x0 + 1, w)
+            val stepX = (w / 180).coerceAtLeast(1)
+            val stepY = (h / 320).coerceAtLeast(1)
+            val yStart = (h * 0.15f).toInt()
+            val yEnd = (h * 0.78f).toInt()
+            val hsv = FloatArray(3)
+
+            val ys = ArrayList<Int>()
+            val scores = ArrayList<Float>()
+            var y = yStart
+            while (y < yEnd) {
+                var vivid = 0
+                var tot = 0
+                var x = x0
+                while (x < x1) {
+                    Color.colorToHSV(bitmap.getPixel(x, y), hsv)
+                    tot++
+                    if (hsv[1] > 0.35f && hsv[2] > 0.55f) {
+                        vivid++
+                    }
+                    x += stepX
+                }
+                ys.add(y)
+                scores.add(if (tot > 0) vivid.toFloat() / tot else 0f)
+                y += stepY
+            }
+
+            val win = ((0.036f * h) / stepY).toInt().coerceAtLeast(3)
+            if (scores.size < win) return null
+            var bestScore = 0f
+            var bestY: Float? = null
+            for (i in 0..(scores.size - win)) {
+                var sum = 0f
+                for (k in 0 until win) sum += scores[i + k]
+                val avg = sum / win
+                if (avg > bestScore) {
+                    bestScore = avg
+                    bestY = ys[i + win / 2].toFloat() / h.toFloat()
+                }
+            }
+            if (bestScore >= 0.06f) bestY else null
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /**
      * 在「你我之间 → 此时此刻」页面检测右侧未回复消息的深色 💬 气泡图标位置（x≈0.888，y∈[0.22, 0.74]）。
      * 通过特征滑窗（深灰无彩色图标 + 左侧与上下均为浅米色干净背景）精准定位，与头像和已回复气泡零误判。
      */

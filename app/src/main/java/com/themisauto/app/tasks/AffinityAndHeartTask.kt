@@ -97,11 +97,10 @@ class AffinityAndHeartTask : DailyTask {
     }
 
     /**
-     * 回应一条动态小表情：
-     * 关键修复：点击「点此回应」是开关（点 1 次弹出表情条，点 2 次会把它关掉！）。
-     * 之前若 OCR 漏认卡通字「NICE/WOW」后重试点第 2 次「点此回应」，反而把表情条关了导致兜底点空。
-     * 现在只点 1 次「点此回应」，优先点 OCR 命中的 NICE/WOW，未命中则直接点该行正上方 (replyY - 0.045) 的 👍 图标，
-     * 再校验该行「点此回应」是否已消失（变成表情），若未消失才试下方偏移。
+     * 回应一条动态小表情（像素级精准检测表情栏版）：
+     * 1) 点击「点此回应」后，用高对比度彩色滑窗 findHeartEmojiBarY() 真实检测表情栏是否已展开及精确 Y 中心；
+     * 2) 仅当确实未展开时才重试点击「点此回应」（绝不会把已展开的表情栏误点关掉！）；
+     * 3) 确认展开后直接点击表情栏内 🙌 / ❤️ 图标 (0.35, barY) / (0.75, barY)，并复核表情栏已收起。
      */
     private suspend fun replyToLatestFeed(ctx: AutomationContext, topY: Float) {
         ctx.status("回应一条动态")
@@ -116,40 +115,40 @@ class AffinityAndHeartTask : DailyTask {
 
         val feedFrame = ctx.captureAndOcr()
         if (feedFrame != null && feedFrame.height > 0) {
-            // 优先选中间靠下区域 (y ∈ [0.28, 0.78]) 的「点此回应」，保证上方有足够空间稳定向上弹出表情条
-            val replyBtn = feedFrame.findContains("点此回应", NormalizedRoi(0.65f, 0.28f, 1.0f, 0.78f))
+            val replyBtn = feedFrame.findContains("点此回应", NormalizedRoi(0.65f, 0.25f, 1.0f, 0.80f))
                 ?: feedFrame.findContains("点此回应")
             if (replyBtn != null) {
-                val replyY = (replyBtn.centerY / feedFrame.height).coerceIn(0.15f, 0.85f)
-                val sameRowRoi = NormalizedRoi(
-                    0.65f,
-                    (replyY - 0.025f).coerceAtLeast(0.08f),
-                    1.0f,
-                    (replyY + 0.025f).coerceAtMost(0.92f)
-                )
+                var barY: Float? = null
+                for (openAttempt in 1..2) {
+                    ctx.status("点击「点此回应」展开表情栏 ($openAttempt/2)")
+                    ctx.tapItem(replyBtn, postDelayMs = 700L)
 
-                ctx.status("点击「点此回应」展开表情栏")
-                ctx.tapItem(replyBtn, postDelayMs = 750L)
+                    barY = ctx.findHeartEmojiBarY()
+                    if (barY != null) break
+                    // 若首次点击没展开，稍微静置再查一次，仍未展开才重试点「点此回应」
+                    ctx.pause(250L, jitterMs = 0L)
+                    barY = ctx.findHeartEmojiBarY()
+                    if (barY != null) break
+                }
 
-                val emojiFrame = ctx.captureAndOcr()
-                val niceOrWow = emojiFrame?.findContains("NICE", NormalizedRoi(0.05f, 0.10f, 0.96f, 0.90f), ignoreCase = true)
-                    ?: emojiFrame?.findContains("WOW", NormalizedRoi(0.05f, 0.10f, 0.96f, 0.90f), ignoreCase = true)
-
-                if (niceOrWow != null) {
-                    ctx.status("点击表情「${niceOrWow.text}」回应")
-                    ctx.tapItem(niceOrWow, postDelayMs = 550L)
+                if (barY != null) {
+                    ctx.status("识别到表情栏 (y=${"%.3f".format(barY)})，点击小表情回应")
+                    ctx.tapRelative(0.35f, barY, postDelayMs = 550L)
+                    // 复核表情栏是否已收起（收起即代表发送成功）；若仍在，再点一下 ❤️ 图标 (0.75, barY)
+                    val stillBarY = ctx.findHeartEmojiBarY()
+                    if (stillBarY != null) {
+                        ctx.tapRelative(0.75f, stillBarY, postDelayMs = 550L)
+                    }
                 } else {
-                    // 实测 9:20 表情条紧贴弹出在被点行正上方 0.045 屏高处（顶部首行则在下方 0.045），👍 在 x=0.26、🙌 在 x=0.37
-                    val preferredY = if (replyY >= 0.24f) (replyY - 0.045f) else (replyY + 0.045f)
-                    ctx.status("点击弹出表情栏 👍 回应 (y=${"%.3f".format(preferredY)})")
-                    ctx.tapRelative(0.26f, preferredY.coerceIn(0.10f, 0.88f), postDelayMs = 550L)
-
-                    // 校验该行的「点此回应」是否已成功变成表情；若仍在，再试一次相反方向偏移
-                    val verifyFrame = ctx.captureAndOcr()
-                    if (verifyFrame?.findContains("点此回应", sameRowRoi) != null) {
-                        val altY = if (replyY >= 0.24f) (replyY + 0.045f) else (replyY - 0.045f)
-                        ctx.log("该行仍显示「点此回应」，尝试另一侧表情位置")
-                        ctx.tapRelative(0.37f, altY.coerceIn(0.10f, 0.88f), postDelayMs = 500L)
+                    // 最后兜底尝试 OCR 找 NICE/WOW
+                    val emojiFrame = ctx.captureAndOcr()
+                    val niceOrWow = emojiFrame?.findContains("NICE", ignoreCase = true)
+                        ?: emojiFrame?.findContains("WOW", ignoreCase = true)
+                    if (niceOrWow != null) {
+                        ctx.status("点击表情「${niceOrWow.text}」回应")
+                        ctx.tapItem(niceOrWow, postDelayMs = 550L)
+                    } else {
+                        ctx.log("未能检测到展开的表情栏，跳过本次动态回应")
                     }
                 }
             }

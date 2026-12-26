@@ -198,19 +198,20 @@ object CommonPopupHandler {
                 return@repeat
             }
 
-            // 特殊页面 3：居中模态弹窗（道具详情「获取途径」/ 关卡详情「事件概述」「推荐战力」「复盘」）
-            val hasCenterModal = curFrame.findContains("获取途径") != null ||
+            // 特殊页面 3：居中模态弹窗（道具详情「获取途径」/ 关卡详情 / 逸梦全屏无字插画带下方 ×）
+            val hasCenterModal = curFrame.items.isEmpty() ||
+                curFrame.findContains("获取途径") != null ||
                 curFrame.findContains("用途描述") != null ||
                 curFrame.findContains("事件概述") != null ||
                 curFrame.findContains("推荐战力") != null
             if (hasCenterModal) {
-                ctx.log("关闭居中详情弹窗")
+                ctx.log("关闭居中详情/插画弹窗")
                 val closeY = if (curFrame.findContains("事件概述") != null || curFrame.findContains("推荐战力") != null) {
                     0.885f
                 } else {
-                    0.855f
+                    0.850f
                 }
-                ctx.tapRelative(0.50f, closeY, postDelayMs = 500L)
+                ctx.tapRelative(0.50f, closeY, postDelayMs = 550L)
                 return@repeat
             }
 

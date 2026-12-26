@@ -41,62 +41,83 @@ class YimengTask : DailyTask {
             ctx.pause(1000L)
         }
 
-        // 两轮加密高速滑屏（第 1 轮从上到下 8 行 + 第 2 轮错位补扫 7 行），确保零漏花
+        // 两轮加密高速滑屏（分批监测：若滑动过程中花露自动满 100% 跳转至云朵/选词填字界面，立刻停止滑屏并无缝切入填词！）
         ctx.status("双轮高速滑屏收集全部花露")
-        val sweepPass1 = listOf(0.34f, 0.385f, 0.43f, 0.475f, 0.52f, 0.565f, 0.61f, 0.655f)
-        for ((idx, sy) in sweepPass1.withIndex()) {
-            val leftToRight = idx % 2 == 0
+        val allSweeps = listOf(
+            0.36f to true, 0.40f to false, 0.44f to true, 0.48f to false,
+            0.52f to true, 0.56f to false, 0.60f to true, 0.64f to false,
+            0.62f to true, 0.58f to false, 0.54f to true, 0.50f to false,
+            0.46f to true, 0.42f to false, 0.38f to true
+        )
+        var enteredPuzzleMidSweep = false
+        for ((idx, pair) in allSweeps.withIndex()) {
+            val (sy, leftToRight) = pair
             val x1 = if (leftToRight) 0.12f else 0.88f
             val x2 = if (leftToRight) 0.88f else 0.12f
             ctx.swipeRelative(x1, sy, x2, sy, durationMs = 200L, postDelayMs = 45L)
-        }
-        val sweepPass2 = listOf(0.635f, 0.585f, 0.54f, 0.495f, 0.45f, 0.405f, 0.36f)
-        for ((idx, sy) in sweepPass2.withIndex()) {
-            val leftToRight = idx % 2 != 0
-            val x1 = if (leftToRight) 0.12f else 0.88f
-            val x2 = if (leftToRight) 0.88f else 0.12f
-            ctx.swipeRelative(x1, sy, x2, sy, durationMs = 200L, postDelayMs = 45L)
-        }
-        ctx.pause(600L)
 
-        // 检查底部中央水滴区域（实测「加入\n花露」分成两行显示，且满 100% 时水滴显示「100%」或自动进入填词）
-        val dropletRoi = NormalizedRoi(0.32f, 0.74f, 0.68f, 0.94f)
-        val finalCheck = ctx.captureAndOcr()
-        val addBtn = finalCheck?.findContains("加花露", dropletRoi)
-            ?: finalCheck?.findContains("加入花露", dropletRoi)
-            ?: finalCheck?.findContains("加入", dropletRoi)
-            ?: finalCheck?.findContains("花露", dropletRoi)
-        val full100Btn = finalCheck?.findContains("100%", dropletRoi)
+            // 每 4 次滑动检查一次是否仍在逸梦花园，防止中途自动进入选词游戏却继续盲滑导致崩溃
+            if ((idx + 1) % 4 == 0 && idx < allSweeps.lastIndex) {
+                val midFrame = ctx.captureAndOcr()
+                if (midFrame != null && !isOnYimengGarden(midFrame)) {
+                    ctx.status("滑动中检测到已触发梦笺填词界面，立刻停止滑屏转入填词")
+                    enteredPuzzleMidSweep = true
+                    break
+                }
+            }
+        }
 
-        if (addBtn != null) {
-            ctx.status("点击底部水滴「加入花露」")
-            ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
-            handleFullDewPuzzleIfTriggered(ctx)
-        } else if (full100Btn != null) {
-            ctx.status("检测到花露已满 100%，点击底部水滴前往填词")
-            ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
+        if (enteredPuzzleMidSweep) {
             handleFullDewPuzzleIfTriggered(ctx)
         } else {
-            ctx.log("扫完花丛未出现「加入花露」或「100%」，当前无花露可注入")
+            ctx.pause(550L)
+            val dropletRoi = NormalizedRoi(0.32f, 0.74f, 0.68f, 0.94f)
+            val finalCheck = ctx.captureAndOcr()
+            if (finalCheck != null && !isOnYimengGarden(finalCheck)) {
+                ctx.status("扫完后已在填词/过渡界面，直接执行梦笺填词")
+                handleFullDewPuzzleIfTriggered(ctx)
+            } else {
+                val addBtn = finalCheck?.findContains("加花露", dropletRoi)
+                    ?: finalCheck?.findContains("加入花露", dropletRoi)
+                    ?: finalCheck?.findContains("加入", dropletRoi)
+                    ?: finalCheck?.findContains("花露", dropletRoi)
+                val full100Btn = finalCheck?.findContains("100%", dropletRoi)
+
+                if (addBtn != null) {
+                    ctx.status("点击底部水滴「加入花露」")
+                    ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
+                    handleFullDewPuzzleIfTriggered(ctx)
+                } else if (full100Btn != null) {
+                    ctx.status("检测到花露已满 100%，点击底部水滴前往填词")
+                    ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
+                    handleFullDewPuzzleIfTriggered(ctx)
+                } else {
+                    ctx.log("扫完花丛未出现「加入花露」或「100%」，当前无花露可注入")
+                }
+            }
         }
 
-        val dreamCatcherCorners = if (ctx.isTallScreen) {
-            listOf(
-                "左上角" to (0.24f to 0.29f),
-                "右上角" to (0.78f to 0.28f),
-                "右下角" to (0.76f to 0.67f)
-            )
-        } else {
-            listOf(
-                "左上角" to (0.222f to 0.265f),
-                "右上角" to (0.778f to 0.265f),
-                "右下角" to (0.736f to 0.740f)
-            )
-        }
-        for ((label, pt) in dreamCatcherCorners) {
-            ctx.status("检查并收取$label 捕梦")
-            ctx.tapRelative(pt.first, pt.second, postDelayMs = 420L)
-            CommonPopupHandler.clearPopups(ctx, maxAttempts = 1)
+        // 确认已回到逸梦花园再收 3 个角落捕梦（防止不在花园时误点）
+        val beforeCorners = ctx.captureAndOcr()
+        if (beforeCorners != null && isOnYimengGarden(beforeCorners)) {
+            val dreamCatcherCorners = if (ctx.isTallScreen) {
+                listOf(
+                    "左上角" to (0.24f to 0.29f),
+                    "右上角" to (0.78f to 0.28f),
+                    "右下角" to (0.76f to 0.67f)
+                )
+            } else {
+                listOf(
+                    "左上角" to (0.222f to 0.265f),
+                    "右上角" to (0.778f to 0.265f),
+                    "右下角" to (0.736f to 0.740f)
+                )
+            }
+            for ((label, pt) in dreamCatcherCorners) {
+                ctx.status("检查并收取$label 捕梦")
+                ctx.tapRelative(pt.first, pt.second, postDelayMs = 420L)
+                CommonPopupHandler.clearPopups(ctx, maxAttempts = 1)
+            }
         }
 
         val endFrame = ctx.captureAndOcr()
@@ -108,13 +129,17 @@ class YimengTask : DailyTask {
         CommonPopupHandler.returnToMainScreen(ctx)
     }
 
+    private fun isOnYimengGarden(frame: com.themisauto.app.ocr.OcrFrame): Boolean {
+        return frame.findContains("珍藏") != null || frame.findContains("建筑") != null
+    }
+
     private suspend fun handleFullDewPuzzleIfTriggered(ctx: AutomationContext) {
         val dropletRoi = NormalizedRoi(0.32f, 0.74f, 0.68f, 0.94f)
         for (i in 0 until 7) {
             val frame = ctx.captureAndOcr() ?: continue
-            val onGarden = frame.findContains("珍藏") != null && frame.findContains("建筑") != null
+            val onGarden = isOnYimengGarden(frame)
 
-            // 情况 1：已经进入填词页面
+            // 情况 1：已经进入填词页面（含「获得完整梦笺后解锁」/ DREAM / 下划线）
             if (frame.findContains("获得完整梦笺后解锁") != null ||
                 frame.findContains("DREAM") != null ||
                 frame.findContains("____") != null
@@ -122,9 +147,10 @@ class YimengTask : DailyTask {
                 break
             }
 
-            // 情况 2：花露满 100% 自动弹出的云朵过渡界面（「点击任意区域前往梦笺札记」）
+            // 情况 2：花露满 100% 自动弹出的云朵过渡界面（「点击任意区域前往梦笺札记」）或水杯满杯过渡画面
             if (frame.findContains("点击任意区域") != null ||
-                (!onGarden && frame.findContains("梦笺札记") != null)
+                (!onGarden && frame.findContains("梦笺札记") != null) ||
+                (!onGarden && frame.items.size <= 3)
             ) {
                 ctx.status("花露已满 100%，点击进入梦笺填词")
                 ctx.tapRelative(0.50f, 0.55f, postDelayMs = 1100L)
@@ -153,24 +179,33 @@ class YimengTask : DailyTask {
         }
 
         val check = ctx.captureAndOcr() ?: return
-        val inPuzzle = check.findContains("获得完整梦笺后解锁") != null ||
-            check.findContains("DREAM") != null ||
-            check.findContains("____") != null
+        val inPuzzle = !isOnYimengGarden(check)
         if (!inPuzzle) return
 
         ctx.status("开始遍历填词解锁梦笺...")
         val triedPairs = mutableSetOf<String>()
+        var emptyChipRounds = 0
 
-        repeat(28) {
+        repeat(32) {
             val frame = ctx.captureAndOcr() ?: return
-            if (frame.findContains("获得奖励") != null) {
-                ctx.status("梦笺填词完成，领取奖励")
-                CommonPopupHandler.clearPopups(ctx)
-                ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 750L)
+            if (isOnYimengGarden(frame)) {
                 return
             }
-            if (frame.findContains("珍藏") != null && frame.findContains("建筑") != null) {
+            if (frame.findContains("获得奖励") != null) {
+                ctx.status("梦笺填词完成，领取奖励")
+                CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
+                ctx.pause(450L)
+                // 领完奖后可能停在插画页（底部居中 × 在 0.50, 0.85）或完整梦笺页（左上 <）
+                ctx.tapRelative(0.50f, 0.85f, postDelayMs = 650L)
+                val afterX = ctx.captureAndOcr()
+                if (afterX != null && !isOnYimengGarden(afterX)) {
+                    ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 750L)
+                }
                 return
+            }
+            if (frame.findContains("点击任意区域") != null) {
+                ctx.tapRelative(0.50f, 0.55f, postDelayMs = 900L)
+                return@repeat
             }
 
             val chips = frame.items.filter { item ->
@@ -187,21 +222,37 @@ class YimengTask : DailyTask {
                 ry in 0.09f..0.63f && (item.text.contains("_") || item.text.contains("—"))
             }
 
+            // 精确估算下划线「____」在整句内的水平 X 坐标，而不是只拖到整句正中间
             val targetPoints: List<Pair<Float, Float>> = if (blankLines.isNotEmpty()) {
-                blankLines.map { it.centerX to it.centerY }
+                blankLines.map { item ->
+                    val idx = item.text.indexOf('_').takeIf { it >= 0 }
+                        ?: item.text.indexOf('—').takeIf { it >= 0 }
+                        ?: (item.text.length / 2)
+                    val ratio = ((idx + 1.5f) / item.text.length.coerceAtLeast(1)).coerceIn(0.10f, 0.90f)
+                    val targetX = item.bounds.left + item.bounds.width() * ratio
+                    targetX to item.centerY
+                }
             } else {
                 listOf(
-                    frame.width * 0.50f to frame.height * 0.12f,
-                    frame.width * 0.40f to frame.height * 0.27f,
+                    frame.width * 0.50f to frame.height * 0.14f,
+                    frame.width * 0.40f to frame.height * 0.28f,
                     frame.width * 0.50f to frame.height * 0.42f,
-                    frame.width * 0.50f to frame.height * 0.56f
+                    frame.width * 0.50f to frame.height * 0.55f
                 )
             }
 
+            // 选完所有词后会出现全屏插画弹窗（底部正中 0.50, 0.85 有白色 ×，无文字词条）或里程碑弹窗
             if (chips.isEmpty()) {
-                ctx.tapRelative(0.50f, 0.80f, postDelayMs = 700L)
+                emptyChipRounds++
+                ctx.status("已选完词，点击下方关闭按钮 × ($emptyChipRounds)")
+                ctx.tapRelative(0.50f, 0.850f, postDelayMs = 750L)
+                if (emptyChipRounds >= 3) {
+                    // 若已在完整梦笺正文页（左上角有 <），点左上角 < 退回逸梦花园
+                    ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 750L)
+                }
                 return@repeat
             }
+            emptyChipRounds = 0
 
             var dragged = false
             outer@ for (chip in chips) {
@@ -218,7 +269,7 @@ class YimengTask : DailyTask {
 
             if (!dragged) {
                 triedPairs.clear()
-                ctx.tapRelative(0.50f, 0.80f, postDelayMs = 600L)
+                ctx.tapRelative(0.50f, 0.850f, postDelayMs = 650L)
             }
         }
     }
