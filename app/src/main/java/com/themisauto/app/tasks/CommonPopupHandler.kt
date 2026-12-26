@@ -272,9 +272,18 @@ object CommonPopupHandler {
 
     /**
      * 严格校准「复盘确认」弹窗中的复盘次数（实测 vivo X200：「-」x=0.325，「+」x=0.675，Y 锚定「复盘次数」）。
-     * 安全红线：只有 OCR 明确确认当前次数 == targetTimes 才返回 true；否则点「取消」返回 false，绝不盲点「确定」。
+     * 安全规则：
+     * - 绝不允许「实际次数 > 目标次数」（若减不下来强制点「取消」，防止多扣体力）；
+     * - 当 allowLessWhenCapped = true 且当前次数在 1..targetTimes 之间，但点「+」后次数不再增加（说明当前体力或剩余次数上限仅够这些次），
+     *   直接按当前可打次数执行复盘！
      */
-    suspend fun adjustSweepCountStrict(ctx: AutomationContext, targetTimes: Int): Boolean {
+    suspend fun adjustSweepCountStrict(
+        ctx: AutomationContext,
+        targetTimes: Int,
+        allowLessWhenCapped: Boolean = true
+    ): Boolean {
+        var lastPlusAttemptFrom: Int? = null
+
         repeat(5) {
             val frame = ctx.captureAndOcr() ?: return false
             val prompt = frame.findContains("次复盘")?.text
@@ -293,6 +302,16 @@ object CommonPopupHandler {
                 return true
             }
 
+            // 如果上次尝试点「+」但次数纹丝不动，且允许按当前体力/次数上限少打（1..targetTimes），直接接受！
+            if (allowLessWhenCapped &&
+                lastPlusAttemptFrom != null &&
+                currentTimes == lastPlusAttemptFrom &&
+                currentTimes in 1 until targetTimes
+            ) {
+                ctx.status("当前体力/剩余次数最多支持 $currentTimes 次（≤ 目标 $targetTimes 次），按 $currentTimes 次执行")
+                return true
+            }
+
             val rowLabel = frame.findContains("复盘次数")
             val rowY = if (rowLabel != null && frame.height > 0) {
                 (rowLabel.centerY / frame.height).coerceIn(0.40f, 0.62f)
@@ -301,9 +320,11 @@ object CommonPopupHandler {
             }
 
             if (currentTimes > targetTimes) {
+                lastPlusAttemptFrom = null
                 ctx.status("调整复盘次数：$currentTimes -> ${currentTimes - 1}")
                 ctx.tapRelative(0.325f, rowY, postDelayMs = 320L)
             } else {
+                lastPlusAttemptFrom = currentTimes
                 ctx.status("调整复盘次数：$currentTimes -> ${currentTimes + 1}")
                 ctx.tapRelative(0.675f, rowY, postDelayMs = 320L)
             }
@@ -315,6 +336,10 @@ object CommonPopupHandler {
         }
         if (finalTimes == targetTimes) {
             ctx.status("复盘次数已严格确认：$finalTimes 次")
+            return true
+        }
+        if (allowLessWhenCapped && finalTimes != null && finalTimes in 1 until targetTimes) {
+            ctx.status("当前体力/剩余次数最多支持 $finalTimes 次（≤ 目标 $targetTimes 次），按 $finalTimes 次执行")
             return true
         }
 

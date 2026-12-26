@@ -79,7 +79,7 @@
                             android:background="@drawable/bg_badge_gold"
                             android:paddingHorizontal="8dp"
                             android:paddingVertical="2dp"
-                            android:text="v0.9.5"
+                            android:text="v0.9.6"
                             android:textColor="#FCE6A8"
                             android:textSize="10.5sp"
                             android:textStyle="bold" />

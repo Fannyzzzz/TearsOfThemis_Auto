@@ -286,9 +286,9 @@ class FieldworkTask : DailyTask {
 
     /**
      * 按 BOSS 属性颜色自动切换编组：
-     * 1) 优先按默认名「编组1~5」精确匹配；
-     * 2) 兼容已修改自定义编组名（如「逻辑队 / 左然队」）的玩家：若下拉列表未找到「编组X」，
-     *    自动按编组下拉列表从上到下的第 N 项位置点击选择！
+     * 1) 同时兼容简体「编组」与 ML Kit 偶发识别出的繁体「編组」；
+     * 2) 下拉框按钮精准落在 x=0.74, y=topBarY+0.010（彻底避开右侧 x=0.93 的编辑图标，防止误进编组编辑页）；
+     * 3) 若未找到默认名，严格过滤掉背景卡牌文字（SSR/SSS/MR/SR/Lv./战力），并确认下拉已展开后再按第 N 项选择。
      */
     private suspend fun selectTeamByBossColor(ctx: AutomationContext) {
         val (frame, color) = ctx.detectColorRightOfText("BOSS属性")
@@ -299,62 +299,84 @@ class FieldworkTask : DailyTask {
             return
         }
 
-        val topRightRoi = NormalizedRoi(0.50f, 0.02f, 0.96f, 0.13f)
+        val targetAliases = listOf("编组$targetIndex", "編组$targetIndex", "编組$targetIndex", "編組$targetIndex")
+        val topRightRoi = NormalizedRoi(0.55f, 0.03f, 0.88f, 0.13f)
         val currentTeamItem = frame?.findContains("编组", roi = topRightRoi)
-        if (currentTeamItem != null && currentTeamItem.text.contains(targetTeam)) {
+            ?: frame?.findContains("編组", roi = topRightRoi)
+            ?: frame?.findContains("编組", roi = topRightRoi)
+        if (currentTeamItem != null && targetAliases.any { currentTeamItem.text.contains(it) }) {
             ctx.status("BOSS属性=${color.name}，当前已是$targetTeam")
             return
         }
 
         ctx.status("BOSS属性=${color.name}，切换至第 $targetIndex 编组 ($targetTeam)")
-        if (currentTeamItem != null) {
-            ctx.tapItem(currentTeamItem, postDelayMs = 550L)
-        } else {
-            // 玩家改过编组名时顶部下拉框中心固定位于 (0.76, topBarY)
-            ctx.tapRelative(0.76f, ctx.topBarY, postDelayMs = 550L)
-        }
+        // 注意：右侧编辑按钮在 x=0.93，下拉栏本体在 x∈[0.61, 0.88]、y≈topBarY+0.010，固定点左侧偏中 x=0.74 绝不误进编辑页
+        val dropdownBtnY = (ctx.topBarY + 0.010f).coerceIn(0.055f, 0.095f)
+        val dropdownTop = (dropdownBtnY + 0.022f).coerceIn(0.08f, 0.14f)
+        val dropdownBottom = (dropdownBtnY + 0.36f).coerceAtMost(0.52f)
+        val dropdownRoi = NormalizedRoi(0.56f, dropdownTop, 0.90f, dropdownBottom)
 
-        val dropdownTop = (ctx.topBarY + 0.022f).coerceIn(0.05f, 0.14f)
-        val dropdownBottom = (ctx.topBarY + 0.38f).coerceAtMost(0.54f)
-        val dropdownRoi = NormalizedRoi(0.48f, dropdownTop, 0.94f, dropdownBottom)
+        // 最多尝试展开下拉栏 2 次（防止首次点击没展开，误点到背景里的 SSR/SSS 思绪卡进编组！）
+        for (openAttempt in 1..2) {
+            if (currentTeamItem != null && openAttempt == 1) {
+                val safeX = (currentTeamItem.centerX / (frame?.width ?: 1).coerceAtLeast(1)).coerceIn(0.64f, 0.82f)
+                val safeY = (currentTeamItem.centerY / (frame?.height ?: 1).coerceAtLeast(1)).coerceIn(0.05f, 0.11f)
+                ctx.tapRelative(safeX, safeY, postDelayMs = 550L)
+            } else {
+                ctx.tapRelative(0.74f, dropdownBtnY, postDelayMs = 550L)
+            }
 
-        // 先按默认名「编组X」匹配
-        val switchedByName = ctx.waitAndTapText(
-            targetTeam,
-            roi = dropdownRoi,
-            timeoutMs = 1400L,
-            postDelayMs = 550L
-        )
-        if (switchedByName) return
+            // 1. 优先匹配「编组X / 編组X」
+            val switchedByName = ctx.waitAndTapAnyAlias(
+                targetAliases,
+                roi = dropdownRoi,
+                timeoutMs = 1100L,
+                postDelayMs = 550L
+            )
+            if (switchedByName) return
 
-        // 兼容自定义编组名：读取下拉列表内全部文本项，按 Y 从上到下分组，直接点第 targetIndex 项
-        val dropFrame = ctx.captureAndOcr()
-        if (dropFrame != null && dropFrame.height > 0) {
-            val rowItems = dropFrame.items
-                .filter { item ->
-                    val rx = item.centerX / dropFrame.width.coerceAtLeast(1)
-                    val ry = item.centerY / dropFrame.height
-                    rx in 0.52f..0.92f && ry in dropdownTop..dropdownBottom && item.text.length <= 14
+            // 2. 兼容自定义编组名：检查下拉菜单是否真的展开（必须过滤掉背景卡牌的 SSR/SSS/MR/SR/Lv./战力！）
+            val dropFrame = ctx.captureAndOcr()
+            if (dropFrame != null && dropFrame.height > 0) {
+                val isDeckCardNoise = { txt: String ->
+                    val t = txt.uppercase().replace(" ", "")
+                    t.contains("SSR") || t.contains("SSS") || t.contains("MR") || t == "SR" ||
+                        t.startsWith("LV") || t.contains("战力") || t.contains("/100") || t.contains("/70") ||
+                        Regex("^\\d+$").matches(t)
                 }
-                .sortedBy { it.centerY }
-            val distinctRows = mutableListOf<com.themisauto.app.ocr.OcrTextItem>()
-            for (item in rowItems) {
-                val last = distinctRows.lastOrNull()
-                if (last == null || (item.centerY - last.centerY) / dropFrame.height > 0.022f) {
-                    distinctRows.add(item)
+                val rowItems = dropFrame.items
+                    .filter { item ->
+                        val rx = item.centerX / dropFrame.width.coerceAtLeast(1)
+                        val ry = item.centerY / dropFrame.height
+                        rx in 0.58f..0.89f && ry in dropdownTop..dropdownBottom &&
+                            item.text.length in 1..12 && !isDeckCardNoise(item.text)
+                    }
+                    .sortedBy { it.centerY }
+                val distinctRows = mutableListOf<com.themisauto.app.ocr.OcrTextItem>()
+                for (item in rowItems) {
+                    val last = distinctRows.lastOrNull()
+                    if (last == null || (item.centerY - last.centerY) / dropFrame.height > 0.022f) {
+                        distinctRows.add(item)
+                    }
+                }
+                // 至少识别到 2 行真正的编组名称才认为下拉栏已展开（避免误点背景卡牌进入编组！）
+                if (distinctRows.size >= 2) {
+                    val slotItem = distinctRows.getOrNull(targetIndex - 1)
+                    if (slotItem != null) {
+                        ctx.status("兼容自定义编组名：点击下拉第 $targetIndex 项「${slotItem.text}」")
+                        ctx.tapItem(slotItem, postDelayMs = 550L)
+                        return
+                    }
                 }
             }
-            val slotItem = distinctRows.getOrNull(targetIndex - 1)
-            if (slotItem != null) {
-                ctx.status("兼容自定义编组名：点击下拉第 $targetIndex 项「${slotItem.text}」")
-                ctx.tapItem(slotItem, postDelayMs = 550L)
-                return
-            }
+            ctx.log("编组下拉列表尚未展开，重试点击编组栏 ($openAttempt/2)")
         }
 
-        // 兜底按等距行高点击第 targetIndex 项
-        val fallbackSlotY = (ctx.topBarY + 0.052f + (targetIndex - 1) * 0.046f).coerceIn(0.08f, 0.48f)
-        ctx.log("按槽位坐标点击编组第 $targetIndex 项")
-        ctx.tapRelative(0.76f, fallbackSlotY, postDelayMs = 550L)
+        // 若误点进入了子页面导致看不到「开始辩论」，自动点左上 < 退回组队页
+        val afterCheck = ctx.captureAndOcr()
+        if (afterCheck != null && afterCheck.findContains("开始辩论") == null) {
+            ctx.log("检测到偏离出战页，退回出战准备界面")
+            ctx.tapRelative(0.10f, ctx.topBarY, postDelayMs = 650L)
+        }
     }
 }

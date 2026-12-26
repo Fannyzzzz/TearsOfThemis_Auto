@@ -107,22 +107,38 @@ class BaseAndAnalysisTask : DailyTask {
                         postDelayMs = 850L
                     )
                 ) {
-                    if (ctx.waitForAnyText(listOf("解析结果", "深度解析完成"), timeoutMs = 2000L) != null) {
-                        ctx.status("关闭「解析结果」弹窗")
-                        ctx.tapRelative(0.50f, 0.85f, postDelayMs = 650L)
-                    } else {
-                        CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
+                    // 循环确认彻底关掉「解析结果」弹窗（避免弹窗未关闭导致后续漏点「一键解析」）
+                    repeat(3) {
+                        val popFrame = ctx.captureAndOcr() ?: return@repeat
+                        if (popFrame.findContains("解析结果") != null || popFrame.findContains("深度解析完成") != null) {
+                            ctx.status("关闭「解析结果」弹窗")
+                            ctx.tapRelative(0.50f, 0.855f, postDelayMs = 700L)
+                        } else if (popFrame.findContains("获得奖励") != null) {
+                            ctx.tapRelative(0.50f, 0.80f, postDelayMs = 550L)
+                        } else {
+                            return@repeat
+                        }
                     }
+                    CommonPopupHandler.clearPopups(ctx, maxAttempts = 2)
                 }
             }
 
-            val oneKeyParse = ctx.waitAndTapAnyAlias(
-                listOf("一键解析", "-键解析", "键解析"),
-                roi = NormalizedRoi(0.60f, 0.84f, 0.99f, 0.99f),
-                timeoutMs = 1500L,
-                postDelayMs = 700L
-            )
-            if (!oneKeyParse) {
+            // 3.2 派发新的案件解析：先检查是否已经 5/5；未满则优先点「一键解析」（OCR + 右下角坐标双保险）
+            val beforeParse = ctx.captureAndOcr()
+            if (beforeParse?.findContains("5/5") == null) {
+                val oneKeyParse = ctx.waitAndTapAnyAlias(
+                    listOf("一键解析", "-键解析", "键解析", "一键派发"),
+                    roi = NormalizedRoi(0.60f, 0.84f, 0.99f, 0.99f),
+                    timeoutMs = 1800L,
+                    postDelayMs = 800L
+                )
+                if (!oneKeyParse) {
+                    // 浅蓝玻璃底按钮偶发 OCR 漏认 -> 直接点击右下角「一键解析」坐标
+                    ctx.status("资料室：点击右下角「一键解析」")
+                    ctx.tapRelative(0.84f, ctx.bottomClaimY, postDelayMs = 800L)
+                }
+
+                // 验证是否已成功派发满 5/5，未满再逐槽点右侧「+」兜底
                 val afterClaim = ctx.captureAndOcr()
                 val stillHasUnclaimed = afterClaim?.findContains("解析完成") != null
                 if (!stillHasUnclaimed && afterClaim?.findContains("5/5") == null) {
@@ -136,9 +152,9 @@ class BaseAndAnalysisTask : DailyTask {
                         }
                         ctx.tapRelative(0.84f, y, postDelayMs = 400L)
                     }
-                } else {
-                    ctx.log("资料室解析已满 (5/5) 或无需派发")
                 }
+            } else {
+                ctx.log("资料室解析已满 (5/5)")
             }
 
             // 返回基地大厅，并主动等待大厅完全渲染（避免过渡动画期间把点击右上角 Lv.4 吞掉）

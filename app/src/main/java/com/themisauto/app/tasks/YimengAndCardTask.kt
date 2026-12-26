@@ -41,24 +41,43 @@ class YimengTask : DailyTask {
             ctx.pause(1000L)
         }
 
-        ctx.status("高速滑屏收集全部花露")
-        val sweepYs = listOf(0.36f, 0.40f, 0.44f, 0.48f, 0.52f, 0.56f, 0.60f, 0.64f)
-        for ((idx, sy) in sweepYs.withIndex()) {
+        // 两轮加密高速滑屏（第 1 轮从上到下 8 行 + 第 2 轮错位补扫 7 行），确保零漏花
+        ctx.status("双轮高速滑屏收集全部花露")
+        val sweepPass1 = listOf(0.34f, 0.385f, 0.43f, 0.475f, 0.52f, 0.565f, 0.61f, 0.655f)
+        for ((idx, sy) in sweepPass1.withIndex()) {
             val leftToRight = idx % 2 == 0
-            val x1 = if (leftToRight) 0.14f else 0.86f
-            val x2 = if (leftToRight) 0.86f else 0.14f
-            ctx.swipeRelative(x1, sy, x2, sy, durationMs = 210L, postDelayMs = 60L)
+            val x1 = if (leftToRight) 0.12f else 0.88f
+            val x2 = if (leftToRight) 0.88f else 0.12f
+            ctx.swipeRelative(x1, sy, x2, sy, durationMs = 200L, postDelayMs = 45L)
         }
-        ctx.pause(550L)
+        val sweepPass2 = listOf(0.635f, 0.585f, 0.54f, 0.495f, 0.45f, 0.405f, 0.36f)
+        for ((idx, sy) in sweepPass2.withIndex()) {
+            val leftToRight = idx % 2 != 0
+            val x1 = if (leftToRight) 0.12f else 0.88f
+            val x2 = if (leftToRight) 0.88f else 0.12f
+            ctx.swipeRelative(x1, sy, x2, sy, durationMs = 200L, postDelayMs = 45L)
+        }
+        ctx.pause(600L)
 
+        // 检查底部中央水滴区域（实测「加入\n花露」分成两行显示，且满 100% 时水滴显示「100%」或自动进入填词）
+        val dropletRoi = NormalizedRoi(0.32f, 0.74f, 0.68f, 0.94f)
         val finalCheck = ctx.captureAndOcr()
-        val addBtn = finalCheck?.findContains("加花露") ?: finalCheck?.findContains("加入花露")
+        val addBtn = finalCheck?.findContains("加花露", dropletRoi)
+            ?: finalCheck?.findContains("加入花露", dropletRoi)
+            ?: finalCheck?.findContains("加入", dropletRoi)
+            ?: finalCheck?.findContains("花露", dropletRoi)
+        val full100Btn = finalCheck?.findContains("100%", dropletRoi)
+
         if (addBtn != null) {
-            ctx.status("点击「${addBtn.text}」")
-            ctx.tapItem(addBtn, postDelayMs = 1500L)
+            ctx.status("点击底部水滴「加入花露」")
+            ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
+            handleFullDewPuzzleIfTriggered(ctx)
+        } else if (full100Btn != null) {
+            ctx.status("检测到花露已满 100%，点击底部水滴前往填词")
+            ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1500L)
             handleFullDewPuzzleIfTriggered(ctx)
         } else {
-            ctx.log("扫完花丛未出现「加花露」，当前无花露可注入")
+            ctx.log("扫完花丛未出现「加入花露」或「100%」，当前无花露可注入")
         }
 
         val dreamCatcherCorners = if (ctx.isTallScreen) {
@@ -90,17 +109,43 @@ class YimengTask : DailyTask {
     }
 
     private suspend fun handleFullDewPuzzleIfTriggered(ctx: AutomationContext) {
-        for (i in 0 until 6) {
+        val dropletRoi = NormalizedRoi(0.32f, 0.74f, 0.68f, 0.94f)
+        for (i in 0 until 7) {
             val frame = ctx.captureAndOcr() ?: continue
-            if (frame.findContains("梦笺札记") != null || frame.findContains("点击任意区域") != null) {
-                ctx.status("花露已满 100%，进入梦笺填词")
-                ctx.tapRelative(0.50f, 0.55f, postDelayMs = 1000L)
-                continue
-            }
-            if (frame.findContains("获得完整梦笺后解锁") != null || frame.findContains("DREAM") != null) {
+            val onGarden = frame.findContains("珍藏") != null && frame.findContains("建筑") != null
+
+            // 情况 1：已经进入填词页面
+            if (frame.findContains("获得完整梦笺后解锁") != null ||
+                frame.findContains("DREAM") != null ||
+                frame.findContains("____") != null
+            ) {
                 break
             }
-            if (frame.findContains("珍藏") != null && frame.findContains("建筑") != null && i >= 1) {
+
+            // 情况 2：花露满 100% 自动弹出的云朵过渡界面（「点击任意区域前往梦笺札记」）
+            if (frame.findContains("点击任意区域") != null ||
+                (!onGarden && frame.findContains("梦笺札记") != null)
+            ) {
+                ctx.status("花露已满 100%，点击进入梦笺填词")
+                ctx.tapRelative(0.50f, 0.55f, postDelayMs = 1100L)
+                continue
+            }
+
+            // 情况 3：仍在逸梦花园，但水滴显示已满 100%（需要手动再点一次底部水滴才会触发填词！）
+            if (onGarden && frame.findContains("100%", dropletRoi) != null) {
+                ctx.status("水滴已满 100% 未自动跳转，手动点击水滴进入填词")
+                ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1300L)
+                continue
+            }
+
+            // 情况 4：仍在逸梦花园且水滴还有「加入 / 花露」（未注完，再点一次）
+            if (onGarden && (frame.findContains("加入", dropletRoi) != null || frame.findContains("花露", dropletRoi) != null)) {
+                ctx.status("继续注入剩余花露")
+                ctx.tapRelative(0.50f, 0.84f, postDelayMs = 1300L)
+                continue
+            }
+
+            if (onGarden && i >= 1) {
                 ctx.log("花露未满 100%，无需填词")
                 return
             }
