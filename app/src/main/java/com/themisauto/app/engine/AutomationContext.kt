@@ -408,5 +408,91 @@ class AutomationContext(
         }
     }
 
+    /**
+     * 在「你我之间 → 此时此刻」页面检测右侧未回复消息的深色 💬 气泡图标位置（x≈0.888，y∈[0.22, 0.74]）。
+     * 通过特征滑窗（深灰无彩色图标 + 左侧与上下均为浅米色干净背景）精准定位，与头像和已回复气泡零误判。
+     */
+    suspend fun findMomentReplyBubbles(): List<Pair<Float, Float>> {
+        ensureStillInGame()
+        val bitmap = captureService.captureBitmap() ?: return emptyList()
+        return try {
+            lastScreenWidth = bitmap.width
+            lastScreenHeight = bitmap.height
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w <= 0 || h <= 0) return emptyList()
+
+            val boxX0 = (w * 0.862f).toInt().coerceIn(0, w - 1)
+            val boxX1 = (w * 0.914f).toInt().coerceIn(boxX0 + 1, w)
+            val leftX0 = (w * 0.76f).toInt().coerceIn(0, w - 1)
+            val leftX1 = (w * 0.84f).toInt().coerceIn(leftX0 + 1, w)
+            val halfH = (h * 0.0085f).toInt().coerceAtLeast(3)
+            val padY = (h * 0.015f).toInt().coerceAtLeast(4)
+            val stepX = (w / 240).coerceAtLeast(1)
+            val stepY = (h / 500).coerceAtLeast(1)
+            val scanStartY = (h * 0.22f).toInt().coerceAtLeast(padY + 1)
+            val scanEndY = (h * 0.74f).toInt().coerceAtMost(h - padY - 1)
+            val hsv = FloatArray(3)
+            val hits = mutableListOf<Pair<Float, Float>>()
+
+            var y = scanStartY
+            while (y < scanEndY) {
+                var dark = 0
+                var sat = 0
+                var tot = 0
+                var yy = y - halfH
+                while (yy <= y + halfH) {
+                    var xx = boxX0
+                    while (xx < boxX1) {
+                        Color.colorToHSV(bitmap.getPixel(xx, yy), hsv)
+                        tot++
+                        if (hsv[2] < 0.42f && hsv[1] < 0.25f) {
+                            dark++
+                        } else if (hsv[1] > 0.25f) {
+                            sat++
+                        }
+                        xx += stepX
+                    }
+                    yy += stepY
+                }
+
+                if (tot > 0 && dark.toFloat() / tot >= 0.42f && sat.toFloat() / tot < 0.05f) {
+                    var bgOk = 0
+                    var bgTot = 0
+                    yy = y - halfH
+                    while (yy <= y + halfH) {
+                        var xx = leftX0
+                        while (xx < leftX1) {
+                            Color.colorToHSV(bitmap.getPixel(xx, yy), hsv)
+                            bgTot++
+                            if (hsv[2] > 0.86f && hsv[1] < 0.14f) bgOk++
+                            xx += stepX * 2
+                        }
+                        yy += stepY
+                    }
+                    for (checkY in listOf(y - padY, y + padY)) {
+                        var xx = boxX0
+                        while (xx < boxX1) {
+                            Color.colorToHSV(bitmap.getPixel(xx, checkY), hsv)
+                            bgTot++
+                            if (hsv[2] > 0.86f && hsv[1] < 0.14f) bgOk++
+                            xx += stepX * 2
+                        }
+                    }
+
+                    if (bgTot > 0 && bgOk.toFloat() / bgTot >= 0.85f) {
+                        hits.add(0.888f to (y.toFloat() / h.toFloat()))
+                        y += (h * 0.05f).toInt().coerceAtLeast(10)
+                        continue
+                    }
+                }
+                y += (h * 0.004f).toInt().coerceAtLeast(2)
+            }
+            hits
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     fun pressBack(): Boolean = inputDriver.pressBack()
 }

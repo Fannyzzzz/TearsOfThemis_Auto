@@ -6,12 +6,13 @@ import com.themisauto.app.ocr.NormalizedRoi
 
 /**
  * 1. 主界面快速摸摸好感（18 次留足余量） + 你我之间全套日常：
- *    出行准备 -> 回应动态（全屏等待 NICE/WOW 表情 + 未弹出自动重试） -> 记录心情 -> 习惯打卡打满 -> 点滴日常领奖 -> 返回主界面
+ *    自动处理首次进入的「连续签到」弹窗与出差对话 -> 出行准备 -> 回应动态小表情（防二次点击关掉表情条）
+ *    -> 进入「此时此刻」自动回复男主消息（点 💬 选下方回复并发送）并记录今日心情 -> 习惯打卡打满 -> 点滴日常领奖 -> 返回主界面
  */
 class AffinityAndHeartTask : DailyTask {
     override val id: String = "affinity_heart"
     override val title: String = "主界面互动 & 你我之间"
-    override val description: String = "摸摸刷满好感、出行物品、回应动态、记录心情、习惯打卡打满、点滴领奖"
+    override val description: String = "摸摸刷满好感、连续签到、出行物品、回应表情、回复男主消息、记录心情、习惯打卡、点滴领奖"
     override val defaultEnabled: Boolean = true
 
     override suspend fun run(ctx: AutomationContext) {
@@ -49,7 +50,7 @@ class AffinityAndHeartTask : DailyTask {
             }
         }
 
-        val entered = waitForHeartHomeAndSkipTripDialogue(ctx)
+        val entered = waitForHeartHomeAndHandleEntryPopups(ctx)
         if (!entered) {
             ctx.log("未能进入「你我之间」主界面，返回主界面")
             CommonPopupHandler.returnToMainScreen(ctx)
@@ -61,11 +62,11 @@ class AffinityAndHeartTask : DailyTask {
         // 2.1 准备下次出行物品
         prepareTravelItem(ctx)
 
-        // 2.2 回应动态
+        // 2.2 回应动态小表情
         replyToLatestFeed(ctx, topY)
 
-        // 2.3 记录今日心情
-        recordTodayMood(ctx, topY)
+        // 2.3 进入「此时此刻」：回复男主发的新消息（如有 💬 气泡）+ 记录今日心情
+        handleMomentsAndMood(ctx, topY)
 
         // 2.4 习惯打卡（确保把一个习惯完整打满：高速连点 8 次）
         ctx.status("完成习惯打卡并打满")
@@ -96,10 +97,11 @@ class AffinityAndHeartTask : DailyTask {
     }
 
     /**
-     * 回应一条动态：
-     * 1) 专门等待「点此回应」渲染完毕并静置 350ms 防止在入场动画期点空；
-     * 2) 点击「点此回应」后，在全屏主动轮询点击「NICE / WOW」（不限窄带，兼容弹在行上方或下方）；
-     * 3) 若首次点击未弹出表情条则重试点一次「点此回应」，最后兜底点行正上方/下方表情位置。
+     * 回应一条动态小表情：
+     * 关键修复：点击「点此回应」是开关（点 1 次弹出表情条，点 2 次会把它关掉！）。
+     * 之前若 OCR 漏认卡通字「NICE/WOW」后重试点第 2 次「点此回应」，反而把表情条关了导致兜底点空。
+     * 现在只点 1 次「点此回应」，优先点 OCR 命中的 NICE/WOW，未命中则直接点该行正上方 (replyY - 0.045) 的 👍 图标，
+     * 再校验该行「点此回应」是否已消失（变成表情），若未消失才试下方偏移。
      */
     private suspend fun replyToLatestFeed(ctx: AutomationContext, topY: Float) {
         ctx.status("回应一条动态")
@@ -114,34 +116,41 @@ class AffinityAndHeartTask : DailyTask {
 
         val feedFrame = ctx.captureAndOcr()
         if (feedFrame != null && feedFrame.height > 0) {
-            val replyBtn = feedFrame.findContains("点此回应", NormalizedRoi(0.65f, 0.25f, 1.0f, 0.78f))
+            // 优先选中间靠下区域 (y ∈ [0.28, 0.78]) 的「点此回应」，保证上方有足够空间稳定向上弹出表情条
+            val replyBtn = feedFrame.findContains("点此回应", NormalizedRoi(0.65f, 0.28f, 1.0f, 0.78f))
                 ?: feedFrame.findContains("点此回应")
             if (replyBtn != null) {
                 val replyY = (replyBtn.centerY / feedFrame.height).coerceIn(0.15f, 0.85f)
-                var replied = false
+                val sameRowRoi = NormalizedRoi(
+                    0.65f,
+                    (replyY - 0.025f).coerceAtLeast(0.08f),
+                    1.0f,
+                    (replyY + 0.025f).coerceAtMost(0.92f)
+                )
 
-                for (attempt in 1..2) {
-                    ctx.status("点击「点此回应」($attempt/2)")
-                    ctx.tapItem(replyBtn, postDelayMs = 850L)
+                ctx.status("点击「点此回应」展开表情栏")
+                ctx.tapItem(replyBtn, postDelayMs = 750L)
 
-                    val tappedEmoji = ctx.waitAndTapAnyAlias(
-                        listOf("NICE", "WOW"),
-                        roi = NormalizedRoi(0.05f, 0.12f, 0.96f, 0.90f),
-                        timeoutMs = 1800L,
-                        postDelayMs = 600L
-                    )
-                    if (tappedEmoji) {
-                        replied = true
-                        break
+                val emojiFrame = ctx.captureAndOcr()
+                val niceOrWow = emojiFrame?.findContains("NICE", NormalizedRoi(0.05f, 0.10f, 0.96f, 0.90f), ignoreCase = true)
+                    ?: emojiFrame?.findContains("WOW", NormalizedRoi(0.05f, 0.10f, 0.96f, 0.90f), ignoreCase = true)
+
+                if (niceOrWow != null) {
+                    ctx.status("点击表情「${niceOrWow.text}」回应")
+                    ctx.tapItem(niceOrWow, postDelayMs = 550L)
+                } else {
+                    // 实测 9:20 表情条紧贴弹出在被点行正上方 0.045 屏高处（顶部首行则在下方 0.045），👍 在 x=0.26、🙌 在 x=0.37
+                    val preferredY = if (replyY >= 0.24f) (replyY - 0.045f) else (replyY + 0.045f)
+                    ctx.status("点击弹出表情栏 👍 回应 (y=${"%.3f".format(preferredY)})")
+                    ctx.tapRelative(0.26f, preferredY.coerceIn(0.10f, 0.88f), postDelayMs = 550L)
+
+                    // 校验该行的「点此回应」是否已成功变成表情；若仍在，再试一次相反方向偏移
+                    val verifyFrame = ctx.captureAndOcr()
+                    if (verifyFrame?.findContains("点此回应", sameRowRoi) != null) {
+                        val altY = if (replyY >= 0.24f) (replyY + 0.045f) else (replyY - 0.045f)
+                        ctx.log("该行仍显示「点此回应」，尝试另一侧表情位置")
+                        ctx.tapRelative(0.37f, altY.coerceIn(0.10f, 0.88f), postDelayMs = 500L)
                     }
-                }
-
-                if (!replied) {
-                    // 兜底：若 NICE/WOW 卡通字被 OCR 漏认，按弹出表情条相对偏移点击 👍 / NICE 区域
-                    val emojiY = if (replyY >= 0.24f) (replyY - 0.048f) else (replyY + 0.048f)
-                    ctx.status("兜底点击表情栏回应")
-                    ctx.tapRelative(0.62f, emojiY, postDelayMs = 500L)
-                    ctx.tapRelative(0.35f, emojiY, postDelayMs = 500L)
                 }
             }
         }
@@ -194,8 +203,13 @@ class AffinityAndHeartTask : DailyTask {
         }
     }
 
-    private suspend fun recordTodayMood(ctx: AutomationContext, topY: Float) {
-        ctx.status("记录今日心情")
+    /**
+     * 进入「此时此刻」：
+     * 1) 检查是否有男主发的待回复消息（右侧深色 💬 图标），若有则点开、随便选第 1 个快捷回复选项并发送；
+     * 2) 记录今日心情并发布。
+     */
+    private suspend fun handleMomentsAndMood(ctx: AutomationContext, topY: Float) {
+        ctx.status("进入「此时此刻」检查回复并记录心情")
 
         var inMomentSubpage = false
         repeat(2) {
@@ -222,10 +236,15 @@ class AffinityAndHeartTask : DailyTask {
             inMomentSubpage = check?.findContains("此时此刻", NormalizedRoi(0f, 0.08f, 0.55f, 0.18f)) != null
         }
         if (!inMomentSubpage) {
-            ctx.log("未能进入「此时此刻」页面，跳过记录心情")
+            ctx.log("未能进入「此时此刻」页面，跳过回复与记录心情")
             return
         }
 
+        // 1. 先检查并回复男主发来的未回复动态（检测右侧深色 💬 图标，最多处理 3 条）
+        replyToMaleLeadMoments(ctx)
+
+        // 2. 记录今日心情
+        ctx.status("记录今日心情")
         ctx.tapRelative(0.895f, topY, postDelayMs = 550L)
         val tappedMoodMenu = ctx.waitAndTapText("记录心情", timeoutMs = 2000L, postDelayMs = 600L)
         if (!tappedMoodMenu) {
@@ -260,11 +279,76 @@ class AffinityAndHeartTask : DailyTask {
         ctx.tapRelative(0.10f, topY, postDelayMs = 650L)
     }
 
-    private suspend fun waitForHeartHomeAndSkipTripDialogue(ctx: AutomationContext): Boolean {
-        repeat(18) {
+    /**
+     * 自动回复「此时此刻」中男主发来的待回复消息：
+     * 点右侧深色 💬 图标 -> 底部弹出「点击回复…… / 发送 + 快捷回复选项」-> 选第 1 个选项 -> 若「发送」仍在则点「发送」。
+     */
+    private suspend fun replyToMaleLeadMoments(ctx: AutomationContext) {
+        repeat(3) {
+            val bubbles = ctx.findMomentReplyBubbles()
+            if (bubbles.isEmpty()) return
+
+            val (bx, by) = bubbles.first()
+            ctx.status("发现男主待回复消息，点击回复图标")
+            ctx.tapRelative(bx, by, postDelayMs = 650L)
+
+            if (ctx.waitForAnyText(listOf("点击回复", "发送"), timeoutMs = 2000L) == null) {
+                return
+            }
+
+            val drawerFrame = ctx.captureAndOcr()
+            val sendBtn = drawerFrame?.findExact("发送", NormalizedRoi(0.65f, 0.70f, 0.98f, 0.86f))
+            val inputHint = drawerFrame?.findContains("点击回复", NormalizedRoi(0.04f, 0.70f, 0.70f, 0.86f))
+            val barY = when {
+                sendBtn != null && drawerFrame.height > 0 -> sendBtn.centerY / drawerFrame.height
+                inputHint != null && drawerFrame.height > 0 -> inputHint.centerY / drawerFrame.height
+                else -> 0.782f
+            }
+
+            // 随便选第 1 个快捷回复选项（紧位于「点击回复 / 发送」正下方 +0.055，不依赖固定文案）
+            val option1Y = (barY + 0.055f).coerceIn(0.80f, 0.88f)
+            ctx.status("选择快捷回复选项")
+            ctx.tapRelative(0.50f, option1Y, postDelayMs = 550L)
+
+            // 兼容：若点击选项只是填入输入框，则再点一次「发送」；若已自动发出则直接继续
+            val afterPick = ctx.captureAndOcr()
+            val stillHasSend = afterPick?.findExact("发送", NormalizedRoi(0.65f, 0.70f, 0.98f, 0.86f))
+            if (stillHasSend != null) {
+                ctx.status("点击「发送」提交回复")
+                ctx.tapItem(stillHasSend, postDelayMs = 650L)
+            }
+        }
+    }
+
+    /**
+     * 等待进入「你我之间」主界面，自动处理：
+     * 1) 每日首次进入时的「连续签到」弹窗（点击「确认」，若提前进过没有此弹窗则直接跳过）；
+     * 2) 前一天出差归来的剧情对话；
+     * 3) 「获得奖励」提示弹窗。
+     */
+    private suspend fun waitForHeartHomeAndHandleEntryPopups(ctx: AutomationContext): Boolean {
+        repeat(20) {
             val frame = ctx.captureAndOcr()
             if (frame == null) {
                 ctx.pause(400L, jitterMs = 0L)
+                return@repeat
+            }
+
+            // 必须先处理「连续签到」弹窗！因为弹窗半透明时背景里的「日常记录 / 点滴日常」也能被 OCR 读到
+            if (frame.findContains("连续签到") != null || frame.findContains("连续签到可以获得") != null) {
+                ctx.status("检测到「连续签到」弹窗，点击确认签到")
+                val confirmBtn = frame.findExact("确认", NormalizedRoi(0.25f, 0.44f, 0.75f, 0.62f))
+                if (confirmBtn != null) {
+                    ctx.tapItem(confirmBtn, postDelayMs = 700L)
+                } else {
+                    ctx.tapRelative(0.50f, 0.515f, postDelayMs = 700L)
+                }
+                return@repeat
+            }
+
+            if (frame.findContains("获得奖励") != null) {
+                ctx.log("关闭签到奖励弹窗")
+                ctx.tapRelative(0.50f, 0.80f, postDelayMs = 550L)
                 return@repeat
             }
 

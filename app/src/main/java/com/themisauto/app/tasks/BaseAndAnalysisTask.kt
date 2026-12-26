@@ -186,11 +186,16 @@ class BaseAndAnalysisTask : DailyTask {
         for (step in 0 until 12) {
             val frame = ctx.captureAndOcr() ?: continue
 
-            // 1. 优先处理礼盒「点击开启」
+            // 1. 优先处理礼盒「点击开启」：不能只点下方文字，必须点「点击开启」正上方的礼盒本体！
             val openBox = frame.findContains("点击开启") ?: frame.findContains("开启")
-            if (openBox != null && frame.findContains("奖励已领取") == null) {
-                ctx.status("点击「${openBox.text}」打开酬谢礼盒")
-                ctx.tapItem(openBox, postDelayMs = 750L)
+            if (openBox != null && frame.findContains("奖励已领取") == null && frame.height > 0) {
+                val boxY = if (step % 2 == 0) {
+                    ((openBox.centerY / frame.height) - 0.14f).coerceIn(0.36f, 0.56f)
+                } else {
+                    0.48f
+                }
+                ctx.status("点击上方酬谢礼盒开启奖励")
+                ctx.tapRelative(0.50f, boxY, postDelayMs = 800L)
                 clickedAnyClaim = true
                 continue
             }

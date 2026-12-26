@@ -40,7 +40,6 @@ object CommonPopupHandler {
     )
 
     private val dismissKeywords = listOf(
-        "点击开启",
         "点击继续",
         "点击空白处继续",
         "点击任意位置继续",
@@ -103,6 +102,25 @@ object CommonPopupHandler {
         if (enterGame != null) {
             ctx.status("检测到登录封面，重新进入游戏")
             ctx.tapItem(enterGame, postDelayMs = 2200L)
+            return true
+        }
+
+        if (frame.findContains("连续签到") != null || frame.findContains("连续签到可以获得") != null) {
+            ctx.log("关闭「连续签到」弹窗")
+            val confirmBtn = frame.findExact("确认", NormalizedRoi(0.25f, 0.44f, 0.75f, 0.62f))
+            if (confirmBtn != null) {
+                ctx.tapItem(confirmBtn, postDelayMs = 550L)
+            } else {
+                ctx.tapRelative(0.50f, 0.515f, postDelayMs = 550L)
+            }
+            return true
+        }
+
+        val openBox = frame.findContains("点击开启")
+        if (openBox != null && frame.height > 0) {
+            ctx.log("点击「点击开启」上方的礼盒开启奖励")
+            val boxY = ((openBox.centerY / frame.height) - 0.14f).coerceIn(0.36f, 0.58f)
+            ctx.tapRelative(0.50f, boxY, postDelayMs = 650L)
             return true
         }
 

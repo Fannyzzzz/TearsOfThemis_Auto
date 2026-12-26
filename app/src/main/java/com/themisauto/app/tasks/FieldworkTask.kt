@@ -132,17 +132,19 @@ class FieldworkTask : DailyTask {
         repeat(3) {
             val frame = ctx.captureAndOcr() ?: return foughtAny
 
-            // 若正在播放「出现庭审委托」红色横幅，耐心等待 2.5 秒让庭审卡片彻底浮现
-            if (frame.findContains("出现庭审委托") != null || frame.findContains("庭审委托") != null && frame.findContains("剩余血量") == null) {
-                ctx.status("检测到「出现庭审委托」，等待庭审任务刷新...")
-                ctx.waitForAnyText(listOf("剩余血量", "血量"), timeoutMs = 3800L)
+            // 仅当屏幕正中 (y ∈ [0.34, 0.58]) 出现红色横幅「出现庭审委托」时才等待刷新！
+            // （彻底避开左上角常驻的「完成此地区5次委托后出现庭审委托 (0/5)」，防止平时误判！）
+            val centerBanner = frame.findExact("出现庭审委托", NormalizedRoi(0.20f, 0.34f, 0.80f, 0.58f))
+            if (centerBanner != null && frame.findContains("剩余血量") == null) {
+                ctx.status("检测到中央横幅「出现庭审委托」，等待庭审任务刷新...")
+                ctx.waitForAnyText(listOf("剩余血量"), timeoutMs = 3800L)
                 ctx.pause(350L)
                 return@repeat
             }
 
-            val mapRoi = NormalizedRoi(0f, 0.14f, 1f, 0.80f)
+            // 真正的庭审委托卡片特征：无论对手是谁、血量多少，地图中区必带「剩余血量」
+            val mapRoi = NormalizedRoi(0.02f, 0.17f, 0.98f, 0.78f)
             val lawsuit = frame.findContains("剩余血量", mapRoi)
-                ?: frame.findContains("血量", mapRoi)
             if (lawsuit == null) {
                 return foughtAny
             }
